@@ -49,6 +49,27 @@ test("apply patches the archive, then reports it unchanged until the format or b
   assert.equal(applyPatch(install, "9.9.9-other", import.meta.filename, resigned), "unchanged");
 });
 
+test("a bundle that cannot be made ready for a patch is left untouched", () => {
+  const install = fakeInstall();
+  const before = readFileSync(install.asar);
+  // On macOS the official signature is copied aside at this point (installer/signature.ts), because
+  // the re-sign is about to overwrite it; failing to must stop the patch while ZCode is still its
+  // official self.
+  const cannotKeep = () => {
+    throw new Error("cannot keep the signature");
+  };
+  assert.throws(() => applyPatch(install, "0.0.0-test", import.meta.filename, resigned, cannotKeep), /cannot keep the signature/);
+  assert.deepEqual(readFileSync(install.asar), before, "the archive was not replaced");
+  assert.equal(statSync(`${install.asar}.canvas-tmp`, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(`${install.asar}.canvas-pending`, { throwIfNoEntry: false }), undefined);
+  // With the bundle made ready the same patch goes through.
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, resigned), "replaced");
+  // An up-to-date patch is not written again, so the bundle is not prepared again either.
+  let prepared = 0;
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, resigned, () => prepared++), "unchanged");
+  assert.equal(prepared, 0);
+});
+
 test("a failed re-sign after the swap throws, but the patch itself stays applied", () => {
   const install = fakeInstall();
   assert.throws(

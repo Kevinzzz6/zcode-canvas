@@ -19,7 +19,7 @@
 
 | 部分 | 等级 | 承诺 |
 |---|---|---|
-| asar 补丁与还原、CSS 白名单、主题格式、配置读写、保存为主题 | 稳定 | 还原与官方文件逐字节一致；theme.json format 1 只做向后兼容的新增；CSS 值只接受白名单语法；保存出的主题自包含，且与保存前外观一致 |
+| asar 补丁与还原、CSS 白名单、主题格式、配置读写、保存为主题 | 稳定 | 还原与官方文件逐字节一致；macOS 上 `restore` 之后整个 ZCode.app 与官方安装逐字节一致，官方签名在内（旧版 Canvas 重签时没有留底的安装除外，那种要重装一次 ZCode）；theme.json format 1 只做向后兼容的新增；CSS 值只接受白名单语法；保存出的主题自包含，且与保存前外观一致 |
 | 菜单、托盘、快捷键、外观中心入口 | 尽力而为 | ZCode 改版后允许暂时失效，但不能影响 ZCode 本身 |
 | 桌宠的状态感知与测速 | 尽力而为 | 读不懂日志时只会待机，读不了用量表时不显示速度，不报错、不影响 ZCode；默认关闭 |
 
@@ -55,6 +55,8 @@
 | 会话表 `session` 的 `id`、`directory`（会话所在的项目目录；只取最后一段作文件夹名，其余部分不离开读取函数）。同一个数据库 | `apps/zcode-cli/packages/adapters/src/storage/session-store/migrations.ts` | `src/runtime/pet-usage.ts` 的 `project` | 标签上没有项目名，只剩模型名；都没有就不显示标签 |
 | 每个窗口打开的是哪个对话：渲染层在活动标签页的当前任务变化时经 `zcode:sync-active-task-session` 发给主进程，载荷是会话 id 字符串，或 `null` / 空串表示没有；主进程按发送方窗口记下。监听在 `registerCuaPipActiveSessionIpc` 里无条件注册。3.18.2 起有，更早的版本未核对 | `packages/shared/src/channels.ts` 的 `SyncActiveTaskSession`、`ui/src/root/useRootPlatformEffects.ts`、`desktop/src/main/desktopCuaPipIpc.ts` | `src/runtime/main.ts` 的 `noteViewing`、`petPages` | 收不到时退回“先来先显示”，同时跑两个以上对话时才加标签；载荷形状变了时按“没有打开对话”处理，读数都带标签 |
 | ZCode 的 Electron 自带可用的 `node:sqlite`（ZCode 自己的存储也用它），经 `process.getBuiltinModule` 按需加载 | ZCode 打包的 Electron / Node 版本 | `src/runtime/pet-usage.ts` | 没有时不显示速度，`runtime.log` 记一次；运行时其余部分不受影响（不在加载时 `require`） |
+| macOS 上 ZCode 的 Computer Use 只服务官方签名的 ZCode：辅助程序（`dev.zcode.cua-helper`）启动时校验 `--launcher-pid` 指向的主进程，之后每个连入的进程连同它的父进程也都要过校验。要求是 `identifier` 为 `dev.zcode.app`（或 `dev.zcode.app.preview`）且叶子证书的 `subject.OU` 是 ZCode 的 Team ID，由原生 `verifyProcessCodeSignature` 调 `SecCodeCheckValidity` 完成（按 pid 的动态校验，不比对资源封印）。生产版没有旁路开关 | `zcode-cua` broker 的 `helperMain`、`verifyPeer`，原生模块 `ax_native.node`（3.18.2 的构建 10443、10627 都核对过） | `src/installer/signature.ts`、`src/cli/index.ts` 的 `computerUseHint` | 打补丁期间（ad-hoc 签名）Computer Use 用不了：辅助程序拒绝启动或拒绝连接，Canvas 的影响只是提示文案过时，其他功能照常 |
+| ad-hoc 重签名（`codesign --force --deep --sign -`）在 ZCode.app 里改写哪些文件：主程序、`Contents/Frameworks` 下各 framework 的二进制、各 helper app 的可执行文件、crashpad handler，以及外层封印，共 12 个、196 MB | ZCode 的打包配置（electron-builder） | `src/installer/signature.ts` 的 `signedBundleFiles`：取“Resources 之外的 Mach-O 文件和封印文件”这个超集，3.18.2 上是 21 个、224 MB | 规则漏掉被改写的文件时，放回官方签名后的 `codesign --verify` 不过，ZCode 被重新签回 ad-hoc，`restore` 报告失败；多取的文件只多占备份空间 |
 
 新增任何对 ZCode 内部实现的依赖，都要先在这张表里加一行。
 
@@ -126,7 +128,7 @@
 
 ## 6. 不做的事
 
-- 不开调试端口，不走 CDP。理由：CDP 注入要求 ZCode 始终由 Canvas 的启动器带着 `--remote-debugging-port` 启动，而 Dock、Spotlight、登录项、更新后的自动重启都会绕过启动器，主题随启动方式时有时无；真机验证过第二实例在建立 renderer target 前就会因 ZCode 的单实例锁退出，连旁路启动都不可行。CDP 也拿不到主进程能力（外观中心面板、菜单栏入口、vibrancy 开关、启动画面），并让调试端口在应用整个生命周期对本地所有进程敞开。而它想避免的代价——ad-hoc 重签名——经真机验证（macOS Tahoe 25.4）不影响登录、钥匙串和启动，实际成本为零。"不改 app"的正解是第 5 节的官方扩展点，不是 CDP。
+- 不开调试端口，不走 CDP。理由：CDP 注入要求 ZCode 始终由 Canvas 的启动器带着 `--remote-debugging-port` 启动，而 Dock、Spotlight、登录项、更新后的自动重启都会绕过启动器，主题随启动方式时有时无；真机验证过第二实例在建立 renderer target 前就会因 ZCode 的单实例锁退出，连旁路启动都不可行。CDP 也拿不到主进程能力（外观中心面板、菜单栏入口、vibrancy 开关、启动画面），并让调试端口在应用整个生命周期对本地所有进程敞开。而它想避免的代价——ad-hoc 重签名——不影响登录、钥匙串和启动，唯一实际的代价是 macOS 上打补丁期间 Computer Use 用不了（第 3 节）。“不重签名”不是出路：Gatekeeper 在经 LaunchServices 启动时会校验内容自上次扫描后有变化的 bundle，封印过期的官方签名会被判成“已损坏”（macOS 26.5.1 实测，与是否有 quarantine 标记无关），那会越过第 1 节的底线。所以改为重签名之前留存官方签名，`restore` 时放回（第 8 节）。"不改 app"的正解是第 5 节的官方扩展点，不是 CDP。
 - 不留常驻进程；只允许一次性的后台助手，任务完成或超时就退出。例外：桌宠桌面模式会在 ZCode 自己的进程树里多一个渲染进程（约 26 MB），随最后一个 ZCode 主窗口页面关闭而销毁，不会比 ZCode 活得更久。
 - 不修改官方 renderer 的代码，不向官方命令面板注册命令。
 - 不执行、不解包、不修改 Wallpaper Engine 内容，只导入静态图片（GIF 由浏览器自己播放）。
@@ -150,6 +152,7 @@
 | **官方更新后由用户手动 `apply`，不自动重打补丁** | 见第 6 节。省下的只是一条命令，代价是和官方安装器竞争时序、依赖没有文档的外部行为，还要起隐藏的 PowerShell 进程，容易被安全软件当成恶意行为 | 已实施；自动恢复的代码已删除 |
 | **打补丁前检测 asar 完整性校验**：Windows 和 Linux 读可执行文件里的 Electron fuse 标记，macOS 查 `Info.plist` 的 `ElectronAsarIntegrity`；检测到开启就拒绝打补丁并说明原因，不尝试绕过 | 官方一旦开启校验，打过补丁的 ZCode 会无法启动，直接违反第 1 节的安全底线。第 5 节只写了“应该检测”，这一条把它定为发版的前置条件 | 待实现，优先级最高 |
 | **把 ZCode 插件作为第二个入口**：一个 skill 和 `/canvas` 命令，让用户在 ZCode 里直接用自然语言换主题、调外观，由 AI 调用 CLI；再带一个 `SessionStart` hook，发现补丁丢了就提醒用户运行 `apply` | 插件和 hooks 是 ZCode 官方支持的扩展点，更新后仍在，不依赖第 3 节的内部实现；hook 正好补上手动 `apply` 留下的提醒缺口。hook 只提醒、不自动执行 `apply`：自动执行需要用户授权，且没有验证过 | 计划中 |
+| **macOS 上留存 ZCode 的官方签名，`restore` 时放回，用 `restore` 在 Canvas 和 Computer Use 之间切换** | 重签名必须保留，ZCode 才能启动（第 6 节）；Computer Use 只认官方签名（第 3 节）。同一个被改动的 bundle 过不了这两道关，只能二选一。重签名只改写十几个代码文件，所以 `apply` 在重签之前把它们（约 225 MB）备份到 Canvas 目录，`restore` 还原 asar 之后放回去，`codesign --verify` 整包通过才算成功，否则重新签回 ad-hoc。两种模式各需重启一次 ZCode。不能还原的旧安装（官方签名已被覆盖且没有留底）如实提示重装 | 已实现，未发版。在未启动过的官方 3.18.2 副本上验证过：`restore` 后与官方镜像逐字节一致、签名通过、CUA 辅助程序的校验通过。在被启动过的真实安装上（受 macOS“App 管理”保护）还没有验证；同时生效要从 ZCode 那边解决（放宽校验，或提供官方的样式扩展点） |
 | **CI 覆盖 Windows、macOS、Ubuntu 三个平台**，三个平台都跑类型检查、测试和构建 | 安装器、进程检测和 home 目录处理都按平台分支；只在一个平台跑测试，另外两个平台的分支等于没测 | 部分实施：目前只在 Ubuntu 上跑 |
 | **把第 3 节的依赖清单做成契约测试**：拉取最新的 `zai-org/ZCode`，检查清单里的选择器、token、IPC 通道和函数还在不在 | ZCode 改版时由 CI 先发现，而不是等用户报告“主题坏了” | 计划中 |
 | **长期目标是官方扩展点**，见第 5 节 | 只有官方支持用户 CSS，才能彻底不改 `app.asar` | 尚未向上游提议 |

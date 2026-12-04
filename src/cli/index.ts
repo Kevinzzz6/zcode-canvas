@@ -25,6 +25,7 @@ import {
 import { flattenLook, writeTheme } from "../shared/save-theme.ts";
 import {
   applyPatch,
+  adHocResign,
   deployRuntime,
   hasPendingSwap,
   isZCodeRunning,
@@ -34,8 +35,20 @@ import {
   removePatch,
   restoreOwnership,
   runPendingSwap,
+  type Installation,
   type ReplaceOutcome,
 } from "../installer/zcode.ts";
+import {
+  keepSignature,
+  macSignature,
+  putBackInterrupted,
+  restoreSignature,
+  settlePutBack,
+  signatureBackupDir,
+  signatureBackupState,
+  type MacSignature,
+  type RestoredSignature,
+} from "../installer/signature.ts";
 
 const cliPath = fileURLToPath(import.meta.url);
 const packageRoot = dirname(dirname(cliPath));
@@ -205,9 +218,57 @@ function themeProblems(entry: ThemeEntry): string[] {
   return [...checkManifest(entry.id, entry.manifest), ...themeSchemaProblems(packageRoot, entry.manifest)];
 }
 
+const SIGNATURE_LABEL: Record<MacSignature, string> = {
+  "developer-id": "官方 Developer ID",
+  adhoc: "ad-hoc（Canvas 重签的，不是官方签名）",
+  unknown: "无法读取",
+};
+
+/** null where bundles are not signed at all (Windows, Linux). */
+const signatureOf = (install: Installation) => (process.platform === "darwin" ? macSignature(install.dir) : null);
+
+/**
+ * ZCode's Computer Use serves only officially signed ZCode processes (docs/design.md, section 3),
+ * so on macOS it is gone while Canvas is applied: the bundle is re-signed ad-hoc. `restore` brings
+ * it back whenever Canvas holds the official signature, which it keeps since it learned to.
+ */
+function computerUseHint(install: Installation, signature: MacSignature | null): void {
+  if (signature !== "adhoc") return;
+  const kept = signatureBackupState(home, install.dir) === "ready";
+  console.log(
+    "! 这份 ZCode.app 是 ad-hoc 签名，而 Computer Use（macOS 上的电脑操作）只服务官方签名的 ZCode，所以现在用不了。\n" +
+      (kept
+        ? "  运行 `zcode-canvas restore` 并重启 ZCode，签名和 app.asar 一起回到官方原样，Computer Use 就能用了；之后随时可以重新 `apply`。"
+        : "  Canvas 手里没有这份安装的官方签名，回不去了：重新安装一次官方 ZCode，再运行 `zcode-canvas apply`，之后的 restore 就能连签名一起还原。"),
+  );
+}
+
+/** darwin: a run that stopped while putting the official signature back leaves a bundle that no
+ *  single signature describes. It is re-signed ad-hoc before anything else. */
+function settleInterruptedPutBack(install: Installation): void {
+  if (process.platform !== "darwin") return;
+  const problem = settlePutBack(home, install.dir, () => adHocResign(install));
+  if (problem !== null)
+    throw new Error(
+      `上一次放回 ZCode 的官方签名时没有做完，回到 ad-hoc 签名也没成功: ${problem}\n` +
+        `  ZCode 可能打不开，请手动执行: codesign --force --deep --sign - "${install.dir}"`,
+    );
+}
+
+function describeRestoredSignature(result: RestoredSignature, install: Installation): void {
+  if (result.result === "restored") console.log("✓ 已放回 ZCode 的官方签名。重新启动 ZCode 后 Computer Use 照常可用。");
+  else if (result.result === "interrupted")
+    console.log(
+      `! 上一次放回 ZCode 的官方签名时没有做完，这次回到 ad-hoc 签名也没成功: ${result.detail ?? "未知原因"}\n` +
+        `  ZCode 可能打不开，请手动执行: codesign --force --deep --sign - "${install.dir}"`,
+    );
+  else if (result.result === "failed") console.log(`! 官方签名没能放回去: ${result.detail ?? "未知原因"}`);
+}
+
 function status(explicit?: string) {
   const install = locateZCode(explicit);
   const state = readState(install);
+  const signature = signatureOf(install);
   const config = readConfig(home);
   const runtimeVersionFile = join(paths.runtime(home), "version.json");
   const runtimeVersion = existsSync(runtimeVersionFile)
@@ -219,30 +280,51 @@ function status(explicit?: string) {
   console.log(`补丁             ${state.patched ? `已安装 (Canvas ${state.restore?.canvasVersion})` : "未安装"}${hasPendingSwap(install) ? "（有待 ZCode 退出后替换的文件）" : ""}`);
   console.log(`运行时           ${runtimeVersion ? `${runtimeVersion} @ ${paths.runtime(home)}` : "未安装"}`);
   console.log(`ZCode 运行中     ${isZCodeRunning(install) ? "是" : "否"}`);
+  if (signature) console.log(`签名             ${SIGNATURE_LABEL[signature]}`);
   console.log(`Canvas           ${config.enabled === false ? "已关闭" : "开启"}`);
   console.log(`当前主题         ${config.theme ?? "（无）"}`);
   const active = config.theme ? listThemes(home, [packagedThemes]).find((t) => t.id === config.theme) : undefined;
   for (const warning of [...warnings, ...(active ? themeProblems(active) : [])]) console.log(`! ${warning}`);
+  if (signature) computerUseHint(install, signature);
+  if (signature && putBackInterrupted(home, install.dir))
+    console.log("! 上一次放回 ZCode 的官方签名时没有做完，ZCode 可能打不开。运行 `zcode-canvas restore` 或 `zcode-canvas apply` 把它收尾。");
   if (!state.patched) console.log("\n运行 `zcode-canvas apply` 安装。若 ZCode 刚更新过，也需要重新 apply。");
 }
 
 function apply(explicit?: string) {
   const install = locateZCode(explicit);
+  settleInterruptedPutBack(install);
   deployRuntime(packageRoot, home);
   if (!existsSync(paths.config(home))) writeConfig({ enabled: true, theme: null });
   console.log(`✓ 运行时已安装到 ${paths.runtime(home)}`);
   const state = readState(install);
   console.log(`  ZCode ${state.zcodeVersion} @ ${install.dir}`);
-  const outcome = applyPatch(install, packageVersion(packageRoot), cliPath);
+  // The re-sign that follows is about to overwrite the official macOS signature: keep it first.
+  const keep = (current: Installation) => {
+    if (process.platform !== "darwin") return;
+    const kept = keepSignature(home, current.dir, packageVersion(packageRoot));
+    // Under sudo this runs as root; hand the backup to the invoking user.
+    restoreOwnership(home);
+    if (kept.result === "saved")
+      console.log(`  已保留 ZCode 的官方签名（${Math.round(kept.bytes / 1e6)} MB，在 ${signatureBackupDir(home, current.dir)}），restore 时放回。`);
+  };
+  const outcome = applyPatch(install, packageVersion(packageRoot), cliPath, undefined, keep);
   if (outcome === "unchanged") console.log("✓ 补丁已是最新。运行时的更新在下次启动 ZCode 时生效。");
   else describeOutcome(outcome, "给 ZCode 打补丁");
+  computerUseHint(install, signatureOf(install));
 }
 
 function restore(explicit: string | undefined, purge: boolean) {
   const install = locateZCode(explicit);
+  settleInterruptedPutBack(install);
   const outcome = removePatch(install, cliPath);
   if (outcome === "not-patched") console.log("app.asar 没有 Canvas 补丁，无需还原。");
   else describeOutcome(outcome, "还原官方 app.asar");
+  if (process.platform === "darwin") {
+    const signature = restoreSignature(home, install.dir, () => adHocResign(install));
+    describeRestoredSignature(signature, install);
+    if (signature.result !== "official" && signature.result !== "restored") computerUseHint(install, signatureOf(install));
+  }
   if (purge) {
     rmSync(home, { recursive: true, force: true });
     console.log(`✓ 已删除 ${home}`);

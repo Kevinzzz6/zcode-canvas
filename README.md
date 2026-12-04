@@ -42,7 +42,7 @@
 
 ### 放心用
 
-- **不改原有字节**：补丁只往 `app.asar` 里追加文件，`restore` 能还原出和官方逐字节一致的文件。
+- **不改原有字节**：补丁只往 `app.asar` 里追加文件，`restore` 能还原出和官方逐字节一致的文件。macOS 上 Canvas 还会先留一份官方签名，`restore` 之后整个 ZCode.app 和刚装好的官方版一模一样。
 - **出错也不影响 ZCode**：Canvas 任何部分出问题，最坏结果只是外观没生效，ZCode 照常启动。
 - **不留常驻进程**：不开调试端口，不联网。
 - **官方更新照常进行**：更新后只是回到官方原样，重新 `apply` 一次即可。
@@ -376,7 +376,7 @@ zcode-canvas apply             # 换上新的运行时，重启 ZCode 后生效
 卸载：
 
 ```sh
-zcode-canvas restore           # 还原 app.asar，和官方文件逐字节一致
+zcode-canvas restore           # 还原 app.asar，和官方文件逐字节一致（macOS 上连官方签名一起还原）
 zcode-canvas restore --purge   # 同时删除 ~/.zcode-canvas（包括你的主题和壁纸库）
 ```
 
@@ -391,7 +391,7 @@ zcode-canvas restore --purge   # 同时删除 ~/.zcode-canvas（包括你的主�
 | Windows 10 / 11 | NSIS 安装版 | 已验证 |
 | Fedora / RHEL 等 rpm 系 | `.rpm`（装在 `/opt/ZCode`） | 已验证 |
 | Debian / Ubuntu、Arch | `.deb` / `.pacman` | 目录结构相同，未逐一验证 |
-| macOS | `.dmg`（拖入 /Applications） | `apply` 后自动重签名 |
+| macOS | `.dmg`（拖入 /Applications） | `apply` 后重签为 ad-hoc（官方签名先留一份，`restore` 时放回） |
 | Linux AppImage | — | 不支持 |
 
 ZCode 装在非默认位置时，可以用 `--zcode <目录>` 指定。
@@ -412,7 +412,8 @@ ZCode 装在非默认位置时，可以用 `--zcode <目录>` 指定。
 <br>
 
 - ZCode.app 不可写时加 `sudo`。建议先启动过一次 ZCode 再 `apply`。macOS Tahoe 实测带着 quarantine 标记也能正常打开，Canvas 重签后也会顺手清掉它，但旧系统版本可能仍要求先放行一次。
-- **签名、登录和钥匙串**：修改 `.app` 会破坏官方代码签名，Canvas 会自动做 ad-hoc 重签名，随后自检签名。真机实测（macOS Tahoe 25.4）：重签后启动正常，登录态、钥匙串和历史会话都不受影响，因为 ZCode 的凭据存放在本地文件里，不依赖钥匙串。`restore` 会把 `app.asar` 逐字节还原，但签名仍然是 ad-hoc 的；想完全回到官方签名，重新安装一次 ZCode 即可。
+- **签名、登录和钥匙串**：修改 `.app` 会破坏官方代码签名，Canvas 会自动做 ad-hoc 重签名，随后自检签名。真机实测（macOS Tahoe 25.4）：重签后启动正常，登录态、钥匙串和历史会话都不受影响，因为 ZCode 的凭据存放在本地文件里，不依赖钥匙串。重签名之前，Canvas 会把要被改写的文件（约 225 MB）留一份在 `~/.zcode-canvas/signature/`，`restore` 时把官方签名连 `app.asar` 一起放回去，所以还原后的 ZCode.app 和官方安装一模一样。在这之前用旧版 Canvas 装过的 ZCode.app，官方签名已经被覆盖、找不回来，需要重新安装一次 ZCode 再 `apply`。
+- **Computer Use**：ZCode 的 Computer Use（电脑操作）只服务官方签名的 ZCode，所以 macOS 上打补丁期间它用不了。要用的时候运行 `zcode-canvas restore` 并重启 ZCode（Canvas 外观也随之下线），之后随时可以再 `apply` 回来。`zcode-canvas status` 会写明现在能不能用。
 - **毛玻璃材质**：macOS 的 ZCode 窗口官方就带 under-window vibrancy。`glass.material` 保持默认（`acrylic`）时沿用官方原生材质观感，不会透出壁纸；设为 `none` 会关闭 vibrancy，界面透明区域改为透出窗口后方的内容。想透出壁纸，调低 `glass.opacity` 即可。
 
 </details>
@@ -434,7 +435,7 @@ ZCode 装在非默认位置时，可以用 `--zcode <目录>` 指定。
 1. **补丁只追加，不修改**。`app.asar` 里只多出三样东西：一个改了 `main` 字段的 `package.json`、一个约 20 行的引导脚本，以及还原所需的记录。第一次打补丁前，Canvas 会先验证官方 `app.asar` 能被逐字节还原，验证不通过就拒绝打补丁。
 2. **样式在首帧之前注入**。运行时在 ZCode 主进程里给页面注册预加载脚本，用 `webFrame.insertCSS` 注入样式，所以连启动画面都能改。样式不写进 DOM，React 碰不到它。
 3. **只依赖稳定的结构**：ZCode 的 `--color-*` 设计 token、主题 class、窗口外框和启动画面节点。ZCode 本来就用了半透明窗口，只是被不透明的外框盖住了，所以毛玻璃只需要把这些 token 调成半透明。
-4. **为什么改 `app.asar`，而不是远程注入**：CDP 类方案要求 ZCode 一直由第三方启动器带着调试端口启动，从 Dock 或 Spotlight 直接打开就没有主题，而且拿不到外观中心面板、菜单栏入口和启动画面。修改 `app.asar` 换来的 ad-hoc 重签名经真机验证不影响登录、钥匙串和启动。等上游提供官方扩展点后，这条路会被取代。
+4. **为什么改 `app.asar`，而不是远程注入**：CDP 类方案要求 ZCode 一直由第三方启动器带着调试端口启动，从 Dock 或 Spotlight 直接打开就没有主题，而且拿不到外观中心面板、菜单栏入口和启动画面。修改 `app.asar` 换来的 ad-hoc 重签名不影响登录、钥匙串和启动，代价是 macOS 上打补丁期间 Computer Use 不可用（它只认官方签名，`restore` 会把官方签名放回去）。等上游提供官方扩展点后，这条路会被取代。
 
 调研过程见 [docs/analysis.md](docs/analysis.md)，依赖了哪些 ZCode 内部实现、各部分的稳定性承诺见 [docs/design.md](docs/design.md)。
 

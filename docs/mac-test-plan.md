@@ -1,5 +1,7 @@
 # ZCode Canvas macOS 真机测试计划（草稿，未提交）
 
+> **2026-11-17 补充（macOS 26.5.1，ZCode 3.18.2）：** ad-hoc 重签名会让 ZCode 的 Computer Use 用不了，因为 CUA 辅助程序只服务官方 Team 签名的 ZCode 进程。不重签名也不行：Gatekeeper 启动时会校验内容变过的 bundle，封印过期的官方签名被判“已损坏”（实测）。结论仍是 ad-hoc 重签名，但在它之前留存官方签名文件（21 个，224 MB），`restore` 时放回去。验证情况和新测项见 I 节。
+>
 > **已执行（2026-09-30，macOS Tahoe / darwin 25.4）：A–E 全部通过，结论为保留 asar patch + ad-hoc 重签方案。**
 > 补丁、重签、restore 端到端可用，重签后 `codesign --verify --deep --strict` 通过；无登录或钥匙串弹窗，历史会话保留；
 > quarantine + ad-hoc 未复现"已损坏"（含从 DMG 抽取、保留 quarantine 的副本直接启动）；功能清单（热重载、壁纸/GIF、
@@ -207,3 +209,22 @@ macOS 关掉最后一个窗口时 app 不退出，这里和 Windows 完全不同
 
 全程可逆：`zcode-canvas restore` 或重装 ZCode 都能回到官方状态
 （签名除外——ad-hoc 之后只有重装/更新才回官方签名）。
+
+## I. Computer Use 共存（macOS）
+
+**已在隔离副本上验证（2026-11-17，macOS 26.5.1，官方 3.18.2 的副本，副本没有被启动过）：**
+
+- `apply`：重签名之前留存官方签名，之后是 ad-hoc 签名，`codesign --verify --deep --strict` 通过。
+- `restore`：asar 和签名一起还原，与官方镜像逐字节一致（`diff -rq` 无差异），`codesign --verify` 通过，`spctl` 判为 Notarized Developer ID，主程序 cdhash 与官方一致。
+- 还原后的进程能通过 CUA 辅助程序的启动校验和连接校验（按辅助程序的方式调 `SecCodeCheckValidity`）。
+- 来回切换两轮，结果一致。
+
+**还没验证，需要在真实安装上做：**
+
+- [ ] 被启动过的 ZCode.app 受 macOS“App 管理”保护，`apply` / `restore` 写入时终端会弹权限提示：允许后成功；拒绝时 Canvas 只报“没有写入权限”，ZCode 不被改动。
+- [ ] `restore` → 重启 ZCode → 做一次真实的 Computer Use 操作。
+- [ ] `apply` → 重启 ZCode → Computer Use 用不了，其余功能照常。
+- [ ] 两种模式下从 Dock 启动都不出现“已损坏”。
+- [ ] 用旧版 Canvas 装过（没有留底）的安装：`status` 和 `apply` 提示重装；重装并 `apply` 之后 `restore` 能还原签名。
+
+**不要再试：** 不重签名、只换 asar。它确实能让 CUA 的校验通过，但 Gatekeeper 会在下次经 Dock 启动时判“已损坏”（同一路径上先启动过官方包也一样，实测）。

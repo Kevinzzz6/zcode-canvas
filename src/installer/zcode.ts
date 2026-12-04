@@ -351,12 +351,16 @@ function replaceArchive(install: Installation, prepared: string, cliPath: string
 
 /**
  * macOS code signatures seal app.asar, so any patch — or restore, which also changes bytes under the
- * current signature — must be followed by an ad-hoc re-sign or Gatekeeper will call the app damaged.
- * The re-sign is then verified, and a leftover quarantine attribute is cleared as insurance for
+ * current signature — must be followed by an ad-hoc re-sign or Gatekeeper will call the app damaged
+ * (it scans a bundle at launch whenever its content changed since the last scan). The re-sign is
+ * then verified, and a leftover quarantine attribute is cleared as insurance for
  * macOS builds that treat ad-hoc + quarantine as damaged (Tahoe 25.4 launches fine with it).
- * Returns false (instead of throwing) so the caller can report that the archive was already replaced.
+ * The re-sign also takes ZCode's Computer Use away while the patch is in: its helper serves only
+ * officially signed ZCode processes. signature.ts keeps what this overwrites, so `restore` can put
+ * the official signature back, and uses this to fall back on. Returns false (instead of throwing) so
+ * the caller can report that the archive was already replaced.
  */
-const adHocResign: Resigner = (install: Installation): string | null => {
+export const adHocResign: Resigner = (install: Installation): string | null => {
   if (process.platform !== "darwin") return null;
   const result = spawnSync("codesign", ["--force", "--deep", "--sign", "-", install.dir], { encoding: "utf8" });
   if (result.status !== 0) return lastLines(result.stderr);
@@ -419,7 +423,18 @@ function verifyPatched(file: string, expectPatched: boolean) {
   if (state.patched !== expectPatched) throw new Error(`verification failed for ${file}`);
 }
 
-export function applyPatch(install: Installation, canvasVersion: string, cliPath: string, resign: Resigner = adHocResign): ReplaceOutcome | "unchanged" {
+/**
+ * `prepare` runs when the archive is about to be rewritten and nothing in the bundle has changed
+ * yet. macOS uses it to copy the official signature aside before the re-sign overwrites it
+ * (signature.ts); when it throws, nothing was touched.
+ */
+export function applyPatch(
+  install: Installation,
+  canvasVersion: string,
+  cliPath: string,
+  resign: Resigner = adHocResign,
+  prepare: (install: Installation) => void = () => {},
+): ReplaceOutcome | "unchanged" {
   const archive = readArchive(install.asar);
   const state = inspect(archive);
   // "Unchanged" needs the bootstrap this build would write, the patch format it stamps, and a
@@ -429,6 +444,7 @@ export function applyPatch(install: Installation, canvasVersion: string, cliPath
     cancelPendingSwap(install);
     return "unchanged";
   }
+  prepare(install);
   const prepared = `${install.asar}.canvas-tmp`;
   try {
     writePatched(readArchive(install.asar), prepared, canvasVersion);
