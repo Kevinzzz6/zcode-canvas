@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { desktopPetAvailability, desktopPetSupported, decodePet, encodePet, parsePetPatch, resolvePet } from "../src/shared/pet.ts";
-import { CHANNEL_PET_DRAG, CHANNEL_PET_FACING, CHANNEL_PET_POINTER } from "../src/shared/protocol.ts";
+import { CHANNEL_PET_DRAG, CHANNEL_PET_FACING, CHANNEL_PET_HOVER, CHANNEL_PET_POINTER } from "../src/shared/protocol.ts";
 import { createDesktopPet, DESKTOP_PET_PARTITION, type DesktopPetElectron } from "../src/runtime/pet-desktop.ts";
 import { boundsFromPosition, chooseArea, DEFAULT_DESKTOP_POSITION, facesLeft, parseDesktopPosition, positionFromBounds, snapToArea } from "../src/runtime/pet-desktop-position.ts";
 import { decidePointer, NEAR_ENTER, NEAR_EXIT, parsePointerReport, POINTER_TIMING, probePoint, type PointerState } from "../src/runtime/pet-pointer.ts";
@@ -318,6 +318,13 @@ test("only the pet page is heard; drags move the window at a fixed size and save
   assert.deepEqual(win.calls.at(-1), ["setIgnoreMouseEvents", false]);
   pointer({ sender: page }, { hit: false, x: 200, y: 200, body: { x: 0, y: 0, width: size, height: size } });
   assert.deepEqual(win.calls.at(-1), ["setIgnoreMouseEvents", true, { forward: true }], "transparent spot nearby: forwarding only");
+  const hovers = () => page.sent.filter(([channel]) => channel === CHANNEL_PET_HOVER).map(([, on]) => on);
+  assert.deepEqual(hovers(), [true, false], "the page is told when the pointer rests on her and when it leaves, once each");
+  pointer({ sender: page }, { hit: true, x: 200, y: 200, body: { x: 0, y: 0, width: size, height: size } });
+  moveCursor(win.bounds.x + size + 500, win.bounds.y);
+  pointer({ sender: page }, { hit: true, x: 200, y: 200, body: { x: 0, y: 0, width: size, height: size } });
+  assert.deepEqual(hovers(), [true, false, true, false], "the cursor gone far off ends it, though the page heard nothing more");
+  moveCursor(win.bounds.x + 200, win.bounds.y + 200);
 
   drag({ sender: page }, "start");
   const grab = { x: win.bounds.x + 200, y: win.bounds.y + 200 };

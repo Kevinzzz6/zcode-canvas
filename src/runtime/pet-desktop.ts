@@ -16,7 +16,7 @@ import type { BaseWindow, BaseWindowConstructorOptions, IpcMain, IpcMainEvent, P
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { petBase, type ResolvedPet } from "../shared/pet.ts";
-import { CHANNEL_PET_DRAG, CHANNEL_PET_FACING, CHANNEL_PET_LOG, CHANNEL_PET_POINTER, CHANNEL_PET_PROBE } from "../shared/protocol.ts";
+import { CHANNEL_PET_DRAG, CHANNEL_PET_FACING, CHANNEL_PET_HOVER, CHANNEL_PET_LOG, CHANNEL_PET_POINTER, CHANNEL_PET_PROBE } from "../shared/protocol.ts";
 import { boundsFromPosition, chooseArea, facesLeft, parseDesktopPosition, positionFromBounds, snapToArea, type DesktopPetPosition } from "./pet-desktop-position.ts";
 import { decidePointer, parsePointerReport, POINTER_TIMING, probePoint, type PointerMode, type PointerReport, type PointerState } from "./pet-pointer.ts";
 
@@ -65,6 +65,8 @@ interface Shown {
   pointer: PointerState;
   applied: PointerMode | null;
   drag: { cursor: Electron.Point; bounds: Rectangle; at: number } | null;
+  /** What the page was last told about the cursor resting on her. */
+  hover: boolean;
   timers: ReturnType<typeof setInterval>[];
 }
 
@@ -114,6 +116,12 @@ export function createDesktopPet({ electron, page, preload, positionFile, log, p
     const inputs = { cursor: screen.getCursorScreenPoint(), window: target.win.getContentBounds(), report: target.report, dragging: !!target.drag };
     target.pointer = decidePointer(inputs, target.pointer);
     apply(target, target.pointer.mode);
+    // Decided here, not by the page: once the cursor is far off, the page hears nothing more.
+    const hover = target.pointer.mode === "interactive" && !target.drag;
+    if (hover !== target.hover && !target.contents.isDestroyed()) {
+      target.hover = hover;
+      target.contents.send(CHANNEL_PET_HOVER, hover);
+    }
     const point = probe ? probePoint(inputs, target.pointer) : null;
     if (point && !target.contents.isDestroyed()) target.contents.send(CHANNEL_PET_PROBE, point);
   }
@@ -150,7 +158,7 @@ export function createDesktopPet({ electron, page, preload, positionFile, log, p
       win.contentView.addChildView(view);
       const content = win.getContentBounds();
       view.setBounds({ x: 0, y: 0, width: content.width, height: content.height });
-      const target: Shown = { win, contents, scale, size, report: null, pointer: { mode: "through", near: false }, applied: "through", drag: null, timers: [] };
+      const target: Shown = { win, contents, scale, size, report: null, pointer: { mode: "through", near: false }, applied: "through", hover: false, drag: null, timers: [] };
       const owned = contents;
       win.on("closed", guard("closed", () => {
         for (const timer of target.timers) clearInterval(timer);

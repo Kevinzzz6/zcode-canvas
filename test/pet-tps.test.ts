@@ -10,7 +10,7 @@ import { speedTier, speedWord } from "../src/runtime/pet-quotes.ts";
 import { formatTps } from "../src/runtime/pet-readout.ts";
 import { resolvePet, type PetPayload } from "../src/shared/pet.ts";
 import { PET_TIMING } from "../src/shared/pet-state.ts";
-import { createTpsTracker, decodeTps, folderName, measurePace, pace, parseTpsLine, sameTps, shortModel, TPS_TIMING, type PetTps, type UsageRow, type UsageSource } from "../src/shared/pet-tps.ts";
+import { createTpsTracker, decodeTps, decodeView, measurePace, pace, parseTpsLine, sameTps, sameView, TPS_TIMING, type PetTps, type UsageRow, type UsageSource } from "../src/shared/pet-tps.ts";
 
 const MAIN = "sess_143ad587-8312-4016-b752-befbcc65d8df";
 const OTHER = "sess_9f0c2a51-7d6e-4f83-a1c2-5b8e0d4f6a77";
@@ -36,20 +36,22 @@ const needsSqlite = { skip: sqlite ? false : "node:sqlite is not available in th
 
 const row = (startedAt: number, firstTokenAt: number | null, completedAt: number | null, outputTokens: number): UsageRow => ({ startedAt, firstTokenAt, completedAt, outputTokens });
 
-/** A stand-in for runtime/pet-usage.ts: rows by session and turn, counting reads. */
-function fakeUsage(rows: Record<string, UsageRow[]> = {}, recent: Record<string, UsageRow[]> = {}, projects: Record<string, string> = {}) {
+/** A stand-in for app/pet-usage.ts: rows by session and turn, counting reads. */
+function fakeUsage(rows: Record<string, UsageRow[]> = {}, recent: Record<string, UsageRow[]> = {}) {
   const reads: string[] = [];
   const source: UsageSource = {
     turn(sessionId, turnId) { reads.push(`turn ${sessionId} ${turnId}`); return rows[`${sessionId} ${turnId}`] ?? []; },
     recent(sessionId) { reads.push(`recent ${sessionId}`); return recent[sessionId] ?? []; },
-    project(sessionId) { reads.push(`project ${sessionId}`); return projects[sessionId] ?? null; },
   };
   return { source, rows, reads };
 }
 
 /** What one viewer shows; `viewing` as TpsViewer's (undefined: ZCode has not said). */
+const view = (tracker: ReturnType<typeof createTpsTracker>, now: number, usage: UsageSource, viewing?: string | null) =>
+  tracker.readings(now, usage, [{ id: "w", viewing }]).get("w")!;
+/** The figure in its bubble. */
 const one = (tracker: ReturnType<typeof createTpsTracker>, now: number, usage: UsageSource, viewing?: string | null) =>
-  tracker.readings(now, usage, [{ id: "w", viewing }]).get("w") ?? null;
+  view(tracker, now, usage, viewing).reading;
 
 function feed(tracker: ReturnType<typeof createTpsTracker>, text: string, now: number) {
   const event = parseTpsLine(text);
@@ -80,8 +82,8 @@ test("unfinished, empty or instant requests tell no speed", () => {
 });
 
 test("log lines become events; subagents, noise and broken lines are skipped", () => {
-  assert.deepEqual(parseTpsLine(firstContent(1794836806768.524)), { event: "ttft.model.first_content", sessionId: MAIN, turnId: T1, querySource: "main_turn", at: 1794836806768.524, modelId: "GLM-5.3" });
-  assert.deepEqual(parseTpsLine(started()), { event: "turn.started", sessionId: MAIN, turnId: T1, querySource: undefined, at: undefined, modelId: undefined });
+  assert.deepEqual(parseTpsLine(firstContent(1794836806768.524)), { event: "ttft.model.first_content", sessionId: MAIN, turnId: T1, querySource: "main_turn", at: 1794836806768.524 });
+  assert.deepEqual(parseTpsLine(started()), { event: "turn.started", sessionId: MAIN, turnId: T1, querySource: undefined, at: undefined });
   assert.equal(parseTpsLine(requestDone({ sessionId: "sess_subagent_agent_26e68115" }, "subagent")), null);
   assert.equal(parseTpsLine(line("model.response.diagnostics", {}, { usageOutputTokens: "[Redacted]" })), null);
   assert.equal(parseTpsLine(line("tool.call.started")), null);
@@ -94,18 +96,18 @@ test("a turn warms up on the session's recent pace, goes live as requests finish
   const tracker = createTpsTracker();
   assert.equal(one(tracker, 0, usage.source), null, "nothing to show before a turn");
   feed(tracker, started(), 0);
-  assert.deepEqual(one(tracker, 10, usage.source), { turn: 1, phase: "warmup", value: 60, source: null });
+  assert.deepEqual(one(tracker, 10, usage.source), { turn: 1, phase: "warmup", value: 60 });
 
   usage.rows[`${MAIN} ${T1}`] = [row(100, 1100, 3100, 300)];
   assert.equal(one(tracker, 20, usage.source)?.phase, "warmup", "rows are read when the log says a request finished, not on every poll");
   feed(tracker, requestDone(), 3200);
-  assert.deepEqual(one(tracker, 3300, usage.source), { turn: 1, phase: "live", value: 150, source: null });
+  assert.deepEqual(one(tracker, 3300, usage.source), { turn: 1, phase: "live", value: 150 });
 
   feed(tracker, firstContent(4000), 4000);
   usage.rows[`${MAIN} ${T1}`]!.push(row(3500, null, 6000, 100));
   feed(tracker, requestDone(), 6000);
   feed(tracker, ended(), 6100);
-  assert.deepEqual(one(tracker, 6200, usage.source), { turn: 1, phase: "final", value: 100, source: null, wait: 750 }, "400 tokens over 2 s + 2 s; first tokens after 1 s and 0.5 s");
+  assert.deepEqual(one(tracker, 6200, usage.source), { turn: 1, phase: "final", value: 100, wait: 750 }, "400 tokens over 2 s + 2 s; first tokens after 1 s and 0.5 s");
   assert.deepEqual(one(tracker, 6100 + TPS_TIMING.finalMs - 1, usage.source)?.phase, "final");
   assert.equal(one(tracker, 6100 + TPS_TIMING.finalMs, usage.source), null);
   assert.deepEqual(usage.reads, [`recent ${MAIN}`, `turn ${MAIN} ${T1}`, `turn ${MAIN} ${T1}`, `turn ${MAIN} ${T1}`]);
@@ -115,23 +117,27 @@ test("without any history the warmup has no value; a turn stopped before writing
   const usage = fakeUsage();
   const tracker = createTpsTracker();
   feed(tracker, started(), 0);
-  assert.deepEqual(one(tracker, 0, usage.source), { turn: 1, phase: "warmup", value: null, source: null });
+  assert.deepEqual(one(tracker, 0, usage.source), { turn: 1, phase: "warmup", value: null });
   feed(tracker, line("turn.failed", { status: "cancelled" }), 500);
   assert.equal(one(tracker, 600, usage.source), null);
 });
 
-test("one turn is shown at a time; the next running one takes over once the final figure has been shown", () => {
+test("without word from ZCode, a figure shows only while one conversation runs; more only count", () => {
   const usage = fakeUsage({ [`${OTHER} ${T2}`]: [row(0, 1000, 2000, 90)] });
   const tracker = createTpsTracker();
   feed(tracker, started(), 0);
+  assert.deepEqual(view(tracker, 0, usage.source), { reading: { turn: 1, phase: "warmup", value: null }, busy: 0, last: null });
   feed(tracker, started({ sessionId: OTHER, turnId: T2 }), 10);
   feed(tracker, requestDone({ sessionId: OTHER, turnId: T2 }), 2000);
-  assert.deepEqual(one(tracker, 2000, usage.source), { turn: 1, phase: "warmup", value: null, source: null }, "the first turn to start keeps the readout");
+  usage.reads.length = 0;
+  assert.deepEqual(view(tracker, 2000, usage.source), { reading: null, busy: 2, last: null }, "two running: whose figure it is could not be told");
+  assert.deepEqual(usage.reads, [], "and nothing is read for it");
   usage.rows[`${MAIN} ${T1}`] = [row(0, 1000, 2000, 50)];
   feed(tracker, requestDone(), 2100);
   feed(tracker, ended(), 2200);
-  assert.deepEqual(one(tracker, 2300, usage.source), { turn: 1, phase: "final", value: 50, source: null, wait: 1000 });
-  assert.deepEqual(one(tracker, 2200 + TPS_TIMING.finalMs, usage.source), { turn: 2, phase: "live", value: 90, source: null }, "the other session, already live");
+  assert.deepEqual(one(tracker, 2300, usage.source), { turn: 2, phase: "live", value: 90 }, "one left running: its figure, not the other's final one");
+  feed(tracker, ended({ sessionId: OTHER, turnId: T2 }), 2400);
+  assert.deepEqual(one(tracker, 2400, usage.source), { turn: 2, phase: "final", value: 90, wait: 1000 }, "none running: the one that just finished");
 });
 
 test("a new turn in the shown session replaces its final figure at once; other sessions' endings pass quietly", () => {
@@ -144,7 +150,7 @@ test("a new turn in the shown session replaces its final figure at once; other s
   feed(tracker, ended(), 2000);
   assert.equal(one(tracker, 2000, usage.source)?.phase, "final");
   feed(tracker, started({ turnId: T2 }), 3000);
-  assert.deepEqual(one(tracker, 3000, usage.source), { turn: 3, phase: "warmup", value: null, source: null });
+  assert.deepEqual(one(tracker, 3000, usage.source), { turn: 3, phase: "warmup", value: null });
   feed(tracker, ended({ turnId: T1 }), 3100);
   assert.equal(one(tracker, 3100, usage.source)?.turn, 3, "a late ending of the replaced turn changes nothing");
 });
@@ -157,18 +163,18 @@ test("only the shown turn's main-session requests are read; side requests and st
   usage.reads.length = 0;
   feed(tracker, requestDone({}, "session_title"), 100);
   feed(tracker, requestDone({ sessionId: OTHER, turnId: T2 }), 100);
-  one(tracker, 200, usage.source);
-  assert.deepEqual(usage.reads, [`project ${MAIN}`], "a title, or a session not shown, reads no rows; two running now, the shown one is named");
+  one(tracker, 200, usage.source, MAIN);
+  assert.deepEqual(usage.reads, [], "a title, or a session not shown, reads no rows");
   feed(tracker, requestDone({ turnId: T2 }), 300);
-  assert.deepEqual(one(tracker, 300, usage.source), { turn: 3, phase: "warmup", value: null, source: { project: null, model: "GLM-5.3" } }, "a new turn of this session whose start went unseen takes over, named while another runs");
-  assert.equal(one(tracker, 300 + TPS_TIMING.staleMs + 1, usage.source), null, "a turn silent for too long is over");
+  assert.deepEqual(one(tracker, 300, usage.source, MAIN), { turn: 3, phase: "warmup", value: null }, "a new turn of this session whose start went unseen takes over");
+  assert.equal(one(tracker, 300 + TPS_TIMING.staleMs + 1, usage.source, MAIN), null, "a turn silent for too long is over");
 });
 
 test("a turn already under way is picked up from its next request, earlier requests included", () => {
   const usage = fakeUsage({ [`${MAIN} ${T1}`]: [row(0, 1000, 3000, 300), row(4000, 5000, 7000, 100)] });
   const tracker = createTpsTracker();
   feed(tracker, firstContent(5000), 5000);
-  assert.deepEqual(one(tracker, 5000, usage.source), { turn: 1, phase: "live", value: 100, source: null }, "400 tokens over 4 s, from before joining too");
+  assert.deepEqual(one(tracker, 5000, usage.source), { turn: 1, phase: "live", value: 100 }, "400 tokens over 4 s, from before joining too");
   feed(tracker, requestDone(), 7000);
   feed(tracker, ended(), 7100);
   assert.equal(one(tracker, 7100, usage.source)?.phase, "final");
@@ -181,22 +187,28 @@ test("a database that cannot be read is retried on the next poll", () => {
   const source: UsageSource = {
     turn: () => { if (broken) throw new Error("no such table: model_usage"); return [row(0, 1000, 2000, 40)]; },
     recent: () => { if (broken) throw new Error("no such table: model_usage"); return []; },
-    project: () => null,
   };
   const tracker = createTpsTracker();
   feed(tracker, started(), 0);
   assert.throws(() => one(tracker, 0, source), /model_usage/);
   broken = false;
-  assert.deepEqual(one(tracker, 10, source), { turn: 1, phase: "live", value: 40, source: null });
+  assert.deepEqual(one(tracker, 10, source), { turn: 1, phase: "live", value: 40 });
 });
 
 test("readings compare to the tenth shown and decode only in their own shape", () => {
-  assert.ok(sameTps({ turn: 1, phase: "live", value: 48.31, source: null }, { turn: 1, phase: "live", value: 48.34, source: null }));
-  assert.ok(!sameTps({ turn: 1, phase: "live", value: 48.3, source: null }, { turn: 1, phase: "final", value: 48.3, source: null }));
-  assert.ok(!sameTps({ turn: 1, phase: "live", value: 48.3, source: null }, null));
+  assert.ok(sameTps({ turn: 1, phase: "live", value: 48.31 }, { turn: 1, phase: "live", value: 48.34 }));
+  assert.ok(!sameTps({ turn: 1, phase: "live", value: 48.3 }, { turn: 1, phase: "final", value: 48.3 }));
+  assert.ok(!sameTps({ turn: 1, phase: "live", value: 48.3 }, null));
   assert.ok(sameTps(null, null));
-  assert.deepEqual(decodeTps({ turn: 2, phase: "warmup", value: null, source: null }), { turn: 2, phase: "warmup", value: null, source: null });
-  for (const bad of [null, "fast", { turn: "2", phase: "live", value: 1 }, { turn: 2, phase: "racing", value: 1, source: null }, { turn: 2, phase: "live", value: -1, source: null }, { turn: 2, phase: "live" }]) assert.equal(decodeTps(bad), null);
+  assert.deepEqual(decodeTps({ turn: 2, phase: "warmup", value: null }), { turn: 2, phase: "warmup", value: null });
+  for (const bad of [null, "fast", { turn: "2", phase: "live", value: 1 }, { turn: 2, phase: "racing", value: 1 }, { turn: 2, phase: "live", value: -1 }, { turn: 2, phase: "live" }]) assert.equal(decodeTps(bad), null);
+  const reading: PetTps = { turn: 1, phase: "live", value: 48 };
+  assert.deepEqual(decodeView({ reading, busy: 0, last: null }), { reading, busy: 0, last: null });
+  assert.deepEqual(decodeView({ reading: "x", busy: 2.5, last: { ...reading, phase: "final" } }), { reading: null, busy: 0, last: { ...reading, phase: "final" } }, "each part on its own");
+  assert.equal(decodeView(null), null);
+  assert.ok(sameView({ reading: null, busy: 2, last: null }, { reading: null, busy: 2, last: null }));
+  assert.ok(!sameView({ reading: null, busy: 2, last: null }, { reading: null, busy: 3, last: null }));
+  assert.ok(!sameView({ reading: null, busy: 0, last: null }, { reading: null, busy: 0, last: reading }));
 });
 
 /** The columns of ZCode's `model_usage` the reader touches, plus enough of the rest to look real. */
@@ -263,7 +275,7 @@ test("the service reads usage only with the readout on, and pushes readings as t
   const usage = fakeUsage({}, { [MAIN]: [row(0, 1000, 2000, 70)] });
   const logs: string[] = [];
   const service = createPetService({ assets, logDir: dir, usage: usage.source, pages: () => [{ id: "w", shows: true }], send: (_page, payload) => sent.push(payload), log: (message) => logs.push(message), pollMs: 60_000, now: () => clock });
-  const tick = () => service.prompt(null);
+  const tick = () => service.refresh();
 
   service.configure(resolvePet({ enabled: true, tps: false }));
   appendFileSync(file, `${started()}\n`);
@@ -273,7 +285,7 @@ test("the service reads usage only with the readout on, and pushes readings as t
 
   service.configure(resolvePet({ enabled: true }));
   tick();
-  assert.deepEqual(sent.at(-1)?.tps, { turn: 1, phase: "warmup", value: 70, source: null }, "turned on mid-turn, it still knows the turn");
+  assert.deepEqual(sent.at(-1)?.tps?.reading, { turn: 1, phase: "warmup", value: 70 }, "turned on mid-turn, it still knows the turn");
   const count = sent.length;
   tick();
   assert.equal(sent.length, count, "an unchanged reading sends nothing");
@@ -282,7 +294,7 @@ test("the service reads usage only with the readout on, and pushes readings as t
   appendFileSync(file, `${requestDone()}\n${ended()}\n`);
   clock += PET_TIMING.holdMs;
   tick();
-  assert.deepEqual([sent.at(-1)?.mood, sent.at(-1)?.tps], ["done", { turn: 1, phase: "final", value: 50, source: null, wait: 1000 }]);
+  assert.deepEqual([sent.at(-1)?.mood, sent.at(-1)?.tps?.reading], ["done", { turn: 1, phase: "final", value: 50, wait: 1000 }]);
 
   usage.source.recent = () => { throw new Error("database is locked"); };
   appendFileSync(file, `${started({ turnId: T2 })}\n`);
@@ -311,8 +323,6 @@ function three() {
   const THIRD = "sess_3c5e7a91-2b4d-4f6a-8c0e-1d3f5a7b9c2e";
   const usage = fakeUsage(
     { [`${MAIN} ${T1}`]: [row(0, 1000, 2000, 50)], [`${OTHER} ${T2}`]: [row(0, 1000, 2000, 90)], [`${THIRD} ${T2}`]: [row(0, 1000, 2000, 120)] },
-    {},
-    { [MAIN]: "zcode-canvas", [OTHER]: "z-code", [THIRD]: "notes" },
   );
   const tracker = createTpsTracker();
   feed(tracker, started(), 0);
@@ -322,48 +332,37 @@ function three() {
   return { usage, tracker, THIRD };
 }
 
-test("each window shows the conversation it has open, unlabelled, whichever started first", () => {
+test("each window shows the conversation it has open, whichever started first", () => {
   const { usage, tracker } = three();
   const shown = tracker.readings(2000, usage.source, [{ id: "a", viewing: MAIN }, { id: "b", viewing: OTHER }]);
-  assert.deepEqual(shown.get("a"), { turn: 1, phase: "live", value: 50, source: null });
-  assert.deepEqual(shown.get("b"), { turn: 2, phase: "live", value: 90, source: null }, "not the turn that started first");
-  assert.ok(!usage.reads.some((read) => read.startsWith("project")), "no label, no folder looked up");
+  assert.deepEqual(shown.get("a"), { reading: { turn: 1, phase: "live", value: 50 }, busy: 0, last: null });
+  assert.deepEqual(shown.get("b"), { reading: { turn: 2, phase: "live", value: 90 }, busy: 0, last: null }, "not the turn that started first");
 });
 
-test("an open conversation with nothing running shows the shared one, named by folder and model", () => {
+test("an open conversation with nothing running shows no figure, only how many others run", () => {
   const { usage, tracker, THIRD } = three();
-  const named = { project: "zcode-canvas", model: "GLM-5.3" };
-  assert.deepEqual(one(tracker, 2000, usage.source, THIRD), { turn: 1, phase: "live", value: 50, source: named }, "idle conversation: the first to start, named");
-  assert.deepEqual(one(tracker, 2000, usage.source, null), { turn: 1, phase: "live", value: 50, source: named }, "ZCode's start page: named too");
-  assert.equal(usage.reads.filter((read) => read === `project ${MAIN}`).length, 1, "the folder is looked up once");
+  usage.reads.length = 0;
+  assert.deepEqual(view(tracker, 2000, usage.source, THIRD), { reading: null, busy: 2, last: null }, "idle conversation");
+  assert.deepEqual(view(tracker, 2000, usage.source, null), { reading: null, busy: 2, last: null }, "ZCode's start page");
+  assert.deepEqual(usage.reads, [], "no figure, nothing read");
   feed(tracker, started({ sessionId: THIRD }), 2100);
-  assert.equal(one(tracker, 2100, usage.source, THIRD)?.source, null, "once it starts a turn, it shows its own, unlabelled");
+  assert.deepEqual(view(tracker, 2100, usage.source, THIRD), { reading: { turn: 3, phase: "warmup", value: null }, busy: 0, last: null }, "once it starts a turn, its own");
 });
 
-test("without word from ZCode a label shows only while several conversations run", () => {
-  const usage = fakeUsage({ [`${MAIN} ${T1}`]: [row(0, 1000, 2000, 50)] }, {}, { [MAIN]: "zcode-canvas" });
-  const tracker = createTpsTracker();
-  feed(tracker, started(), 0);
-  feed(tracker, requestDone(), 2000);
-  assert.equal(one(tracker, 2000, usage.source)?.source, null, "one running: nothing to tell apart");
-  feed(tracker, started({ sessionId: OTHER, turnId: T2 }), 2100);
-  assert.deepEqual(one(tracker, 2100, usage.source)?.source, { project: "zcode-canvas", model: "GLM-5.3" });
-});
-
-test("switching conversations follows at once; a finished one shows its figure, then the running one, named", () => {
+test("switching conversations follows at once; a finished one shows its figure, then the count", () => {
   const { usage, tracker } = three();
   assert.equal(one(tracker, 2000, usage.source, MAIN)?.turn, 1);
   assert.equal(one(tracker, 2000, usage.source, OTHER)?.turn, 2, "switched");
   feed(tracker, ended({ sessionId: OTHER, turnId: T2 }), 3000);
-  assert.deepEqual(one(tracker, 3000, usage.source, OTHER), { turn: 2, phase: "final", value: 90, source: null, wait: 1000 }, "its own exact figure, though not the shared one");
-  assert.deepEqual(one(tracker, 3000 + TPS_TIMING.finalMs, usage.source, OTHER), { turn: 1, phase: "live", value: 50, source: { project: "zcode-canvas", model: "GLM-5.3" } });
+  assert.deepEqual(one(tracker, 3000, usage.source, OTHER), { turn: 2, phase: "final", value: 90, wait: 1000 });
+  assert.deepEqual(view(tracker, 3000 + TPS_TIMING.finalMs, usage.source, OTHER), { reading: null, busy: 1, last: { turn: 2, phase: "final", value: 90, wait: 1000 } }, "MAIN still runs: counted, not shown; its own figure kept for the pointer");
 });
 
-test("an open conversation stopped before writing anything falls back without a gap", () => {
+test("an open conversation stopped before writing anything shows nothing of another's", () => {
   const { usage, tracker } = three();
   usage.rows[`${OTHER} ${T2}`] = [];
   feed(tracker, line("turn.failed", { sessionId: OTHER, turnId: T2, status: "cancelled" }), 2500);
-  assert.equal(one(tracker, 2500, usage.source, OTHER)?.turn, 1);
+  assert.deepEqual(view(tracker, 2500, usage.source, OTHER), { reading: null, busy: 1, last: null });
 });
 
 test("only turns some window shows are read; pages that hide the pet read nothing", () => {
@@ -375,35 +374,25 @@ test("only turns some window shows are read; pages that hide the pet read nothin
   assert.deepEqual(usage.reads, []);
 });
 
-test("a folder that cannot be read leaves the model alone on the label, and is asked for again", () => {
-  const { usage, tracker, THIRD } = three();
-  let broken = true;
-  const project = usage.source.project;
-  usage.source.project = (sessionId) => { if (broken) throw new Error("database is locked"); return project(sessionId); };
-  assert.deepEqual(one(tracker, 2000, usage.source, THIRD)?.source, { project: null, model: "GLM-5.3" });
-  broken = false;
-  assert.deepEqual(one(tracker, 2000, usage.source, THIRD)?.source, { project: "zcode-canvas", model: "GLM-5.3" });
-});
-
-test("folder names keep only the last part of a path; model names drop their provider", () => {
-  assert.equal(folderName("/Users/kevin/codegeex/zcode-canvas"), "zcode-canvas");
-  assert.equal(folderName("C:\\Users\\kevin\\work\\z-code\\"), "z-code");
-  assert.equal(folderName("/"), null);
-  assert.equal(folderName(null), null);
-  assert.equal(folderName(`/${"x".repeat(200)}`)?.length, 64);
-  assert.equal(shortModel("claude-opus-5-5"), "Opus 5.5");
-  assert.equal(shortModel("zapi/GLM-5.3-Highspeed-fusion"), "GLM-5.3-Highspeed-fusion");
-  assert.equal(shortModel("api-gateway/deepseek-v4-flash"), "deepseek-v4-flash");
-  assert.equal(shortModel(""), null);
-});
-
-test("a reading's source is decoded as plain, bounded names, or dropped", () => {
-  const base = { turn: 1, phase: "live", value: 48 };
-  assert.deepEqual(decodeTps({ ...base, source: { project: "z-code", model: null } })?.source, { project: "z-code", model: null });
-  assert.equal(decodeTps({ ...base, source: { project: "", model: 7 } })?.source, null, "nothing to tell: no label");
-  assert.equal(decodeTps({ ...base, source: "z-code" })?.source, null);
-  assert.equal(decodeTps({ ...base, source: { project: "y".repeat(500) } })?.source?.project?.length, 64);
-  assert.equal(decodeTps(base)?.source, null, "a main from before sources");
+test("a conversation that finished unwatched keeps its exact figure for the pointer, in memory", () => {
+  const { usage, tracker } = three();
+  feed(tracker, ended(), 2500);
+  usage.reads.length = 0;
+  assert.deepEqual(view(tracker, 2500, usage.source, OTHER).last, null, "OTHER has finished nothing");
+  assert.deepEqual(usage.reads, [`recent ${OTHER}`, `turn ${OTHER} ${T2}`, `turn ${MAIN} ${T1}`], "MAIN's rows are read as it finishes, though not shown");
+  usage.reads.length = 0;
+  view(tracker, 2600, usage.source, OTHER);
+  assert.deepEqual(usage.reads, [], "and only once");
+  const later = 2500 + TPS_TIMING.finalMs;
+  assert.deepEqual(view(tracker, later, usage.source, MAIN), { reading: null, busy: 1, last: { turn: 1, phase: "final", value: 50, wait: 1000 } }, "switching to it later: no figure, but the pointer brings it back");
+  feed(tracker, started(), later + 10);
+  assert.equal(view(tracker, later + 10, usage.source, MAIN).last?.turn, 1, "kept while the next turn runs");
+  const quiet = fakeUsage();
+  const unknown = createTpsTracker();
+  feed(unknown, started(), 0);
+  feed(unknown, ended(), 10);
+  view(unknown, 20, quiet.source);
+  assert.equal(view(unknown, 20 + TPS_TIMING.finalMs, quiet.source).last, null, "without word from ZCode there is no conversation to recall for");
 });
 
 test("the service sends each page its own reading, and none to pages that hide the pet", () => {
@@ -418,14 +407,14 @@ test("the service sends each page its own reading, and none to pages that hide t
   service.configure(resolvePet({ enabled: true }));
   appendFileSync(file, `${started()}\n${started({ sessionId: OTHER, turnId: T2 })}\n${requestDone()}\n${requestDone({ sessionId: OTHER, turnId: T2 })}\n`);
   service.refresh();
-  assert.deepEqual([service.payload("a").tps?.value, service.payload("b").tps?.value], [50, 90]);
+  assert.deepEqual([service.payload("a").tps?.reading?.value, service.payload("b").tps?.reading?.value], [50, 90]);
   sent.length = 0;
   pages = [{ id: "a", shows: true, viewing: OTHER }, { id: "b", shows: true, viewing: OTHER }];
   service.refresh();
-  assert.deepEqual(sent.map(([page, payload]) => [page, payload.tps?.value]), [["a", 90]], "only the page that switched is sent anything");
+  assert.deepEqual(sent.map(([page, payload]) => [page, payload.tps?.reading?.value]), [["a", 90]], "only the page that switched is sent anything");
   pages = [{ id: "a", shows: false, viewing: OTHER }, { id: "desktop", shows: true, viewing: MAIN }];
   service.refresh();
-  assert.deepEqual([service.payload("a").tps, service.payload("desktop").tps?.value], [null, 50], "desktop mode: the window's pet hides, the desktop one follows");
+  assert.deepEqual([service.payload("a").tps, service.payload("desktop").tps?.reading?.value], [null, 50], "desktop mode: the window's pet hides, the desktop one follows");
   assert.equal(service.payload("b").tps, null, "a closed page is forgotten");
 });
 
@@ -452,13 +441,13 @@ test("a turn not seen writing shows a believable figure, and its next warmup lea
   feed(tracker, requestDone(), 6000);
   feed(tracker, requestDone(), 10_000);
   feed(tracker, ended(), 10_000);
-  assert.deepEqual(one(tracker, 10_000, usage.source), { turn: 1, phase: "final", value: 1000 * 1000 / 8900, source: null, buffered: true }, "from start; no wait of its own to show");
+  assert.deepEqual(one(tracker, 10_000, usage.source), { turn: 1, phase: "final", value: 1000 * 1000 / 8900, buffered: true }, "from start; no wait of its own to show");
 });
 
 test("the final figure carries the turn's wait for first tokens; decoded only when plausible", () => {
   assert.deepEqual(measurePace([row(0, 2000, 6000, 400), row(7000, 7500, 9500, 200)]), { value: 100, buffered: false, wait: 1250 });
   assert.equal(measurePace([row(0, null, 4000, 400)]).wait, null, "nothing timed, nothing to say");
-  const base = { turn: 1, phase: "final", value: 48, source: null };
+  const base = { turn: 1, phase: "final", value: 48 };
   assert.equal(decodeTps({ ...base, wait: 2300 })?.wait, 2300);
   assert.equal(decodeTps({ ...base, wait: -1 })?.wait, undefined);
   assert.equal(decodeTps({ ...base, wait: "2s" })?.wait, undefined);

@@ -3,7 +3,7 @@
 // her bubble and press sounds, plus a mood and a speed readout driven by the runtime. Owned DOM
 // only, in a closed Shadow DOM; where the box sits and what a drag moves is up to the placement.
 import type { PetMood } from "../shared/pet-state.ts";
-import type { PetTps } from "../shared/pet-tps.ts";
+import type { PetTps, TpsView } from "../shared/pet-tps.ts";
 import type { PetAssets, ResolvedPet } from "../shared/pet.ts";
 import { moodLine, randomLine, type PetLine } from "./pet-quotes.ts";
 import { createReadout, readoutStyle } from "./pet-readout.ts";
@@ -12,11 +12,14 @@ export interface PetView {
   pet: ResolvedPet;
   mood: PetMood;
   assets: PetAssets;
-  tps: PetTps | null;
+  tps: TpsView | null;
 }
 
 const BUBBLE_MS = 5000;
 const DRAG_THRESHOLD = 5;
+/** The pointer rests on her this long before the last figure comes back, and is gone this long before it goes. */
+const HOVER_IN_MS = 300;
+const HOVER_OUT_MS = 250;
 /** Pixels at or below this alpha let clicks through, as in the fox widget. */
 const ALPHA_HIT = 10;
 const MASK_SIZE = 152;
@@ -113,6 +116,12 @@ export interface PetDisplay {
   /** The picture's box in viewport coordinates. */
   figureRect(): DOMRect;
   dragging(): boolean;
+  /**
+   * The pointer rests on her, or on her open bubble. In desktop mode the main process tells it
+   * (pet-desktop.ts): its window turns click-through where she is not, and then hears nothing
+   * more of the pointer.
+   */
+  hover(on: boolean): void;
   dispose(): void;
 }
 
@@ -156,6 +165,14 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
   /** The reading the user closed by clicking the bubble: that turn's live figure, or its final one. */
   let closed = "";
   let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The pointer rests on her: the last exact figure comes back, until it leaves or a click closes it. */
+  let hovering = false;
+  /** What the last call asked for, whether or not it has taken effect yet. */
+  let hoverAsked = false;
+  let recallClosed = false;
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Where the pointer last was in the page; she judges the hover from it where ZCode's windows carry the page. */
+  let at = { x: -1, y: -1 };
 
   /** A downscaled alpha channel of the picture; null (whole box clickable) if it cannot be read. */
   function buildMask(url: string) {
@@ -220,13 +237,18 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
   const readingKey = (reading: PetTps) => `${reading.turn}:${reading.phase === "final" ? "final" : "live"}`;
 
   /**
-   * The speed reading to show. None with the readout off or closed by the user, while a click's
-   * line plays, or while a card waits for the user: nothing is being written then, and her "!" badge
-   * must stay in sight.
+   * What the readout shows: the reading; else, while the pointer rests on her, the last exact
+   * figure; else how many conversations are running. Nothing with the readout off, while a click's
+   * line plays, or while a card waits for the user: her "!" badge must stay in sight then. A reading
+   * the user closed stays closed for the rest of its phase.
    */
-  function reading(): PetTps | null {
-    const tps = view?.pet.enabled && view.pet.tps && view.mood !== "waiting" ? view.tps : null;
-    return tps && closed !== readingKey(tps) && said?.from !== "click" ? tps : null;
+  type Shown = { kind: "reading" | "recall"; tps: PetTps } | { kind: "busy"; count: number };
+  function content(): Shown | null {
+    const tps = view?.pet.enabled && view.pet.tps && view.mood !== "waiting" && said?.from !== "click" ? view.tps : null;
+    if (!tps) return null;
+    if (tps.reading && closed !== readingKey(tps.reading)) return { kind: "reading", tps: tps.reading };
+    if (hovering && !recallClosed && tps.last) return { kind: "recall", tps: tps.last };
+    return tps.busy > 0 ? { kind: "busy", count: tps.busy } : null;
   }
 
   /**
@@ -234,17 +256,18 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
    * while the agent writes sits in the small bubble; the exact figure gets the full one.
    */
   function renderBubble() {
-    const tps = reading();
+    const shown = content();
     const line = said?.line ?? null;
-    const open = !!line || !!tps;
+    const open = !!line || !!shown;
     text.hidden = !line;
     if (line) {
       text.textContent = line.text;
-      text.className = `text ${line.size === "A" || tps ? "a" : "b"}`;
+      text.className = `text ${line.size === "A" || shown ? "a" : "b"}`;
     }
-    say.classList.toggle("both", !!line && !!tps);
-    readout.show(tps);
-    const mini = !line && tps?.phase !== "final";
+    say.classList.toggle("both", !!line && !!shown);
+    if (shown?.kind === "busy") readout.busy(shown.count);
+    else readout.show(shown?.tps ?? null, shown?.kind === "recall");
+    const mini = !line && (shown?.kind === "busy" || shown?.tps.phase !== "final");
     if (open && !bubble.classList.contains("open")) {
       // Pops up at its size instead of growing or shrinking into it.
       bubble.style.transition = "none";
@@ -268,11 +291,26 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
   }
   /** A click on the full bubble closes what it shows: the line, and the reading for the rest of its phase. */
   function closeBubble() {
-    const tps = reading();
-    if (tps) closed = readingKey(tps);
+    const shown = content();
+    if (shown?.kind === "reading") closed = readingKey(shown.tps);
+    if (shown?.kind === "recall") recallClosed = true;
     hush();
     renderBubble();
   }
+  function hover(on: boolean) {
+    // Only a change schedules anything: judged on every pointer move, most calls say what the last did.
+    if (on === hoverAsked) return;
+    hoverAsked = on;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(guard("hover", () => {
+      if (hovering === on) return;
+      hovering = on;
+      if (!on) recallClosed = false;
+      renderBubble();
+    }), on ? HOVER_IN_MS : HOVER_OUT_MS);
+  }
+  /** Over her or her open bubble, and not dragging her: the pointer rests on her. */
+  const rests = () => !pointer?.moved && (hits(at.x, at.y) || hitsBubble(at.x, at.y));
 
   const listeners: Array<() => void> = [];
   const on = (target: EventTarget, name: string, action: (event: Event) => void, options?: AddEventListenerOptions) => {
@@ -286,6 +324,9 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
   on(window, "pointermove", (event) => {
     const e = event as PointerEvent;
     track(e.clientX, e.clientY);
+    // Judged here too, for the pets inside ZCode's windows, which hear the pointer wherever it goes.
+    at = { x: e.clientX, y: e.clientY };
+    hover(rests());
   }, { capture: true, passive: true });
   on(figure, "pointerdown", (event) => {
     const e = event as PointerEvent;
@@ -303,6 +344,7 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
     if (!pointer.moved) {
       pointer.moved = true;
       figure.classList.add("dragging");
+      hover(false);
       drag.start();
     }
     drag.move(dx, dy);
@@ -314,8 +356,10 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
     pointer = null;
     figure.classList.remove("dragging");
     pressUp();
-    if (moved) drag.drop();
-    else if (event.type === "pointerup") {
+    if (moved) {
+      drag.drop();
+      hover(rests());
+    } else if (event.type === "pointerup") {
       sayLine(randomLine(), "click");
       renderBubble();
     }
@@ -374,10 +418,12 @@ export function createPetDisplay(host: HTMLElement, drag: PetDrag, log: (message
     track: guard("track", track),
     figureRect: () => char.getBoundingClientRect(),
     dragging: () => pointer?.moved === true,
+    hover: guard("hover", hover),
     dispose: guard("dispose", () => {
       clearTimeout(saidTimer);
       readout.dispose();
       clearTimeout(releaseTimer);
+      clearTimeout(hoverTimer);
       for (const remove of listeners.splice(0)) remove();
       host.remove();
     }),

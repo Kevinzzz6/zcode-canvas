@@ -9,6 +9,7 @@ interface PetPageApi {
   get(): Promise<unknown>;
   onUpdate(listener: (payload: unknown) => void): void;
   onFacing(listener: (left: boolean) => void): void;
+  onHover(listener: (on: boolean) => void): void;
   onProbe(listener: (x: number, y: number) => void): void;
   pointer(report: unknown): void;
   drag(kind: "start" | "move" | "end"): void;
@@ -53,6 +54,9 @@ if (api) {
     };
     api.onUpdate((payload) => { try { show(payload); } catch (error) { log(`update: ${String(error)}`); } });
     api.onFacing((left) => { try { facing = left; layout(); } catch (error) { log(`facing: ${String(error)}`); } });
+    // The cursor resting on her is the main process's to say: once it is off her the window lets clicks
+    // through, and this page hears no more of it.
+    api.onHover((on) => display.hover(on));
     // The main process asks about the cursor's spot when no move reported it (see pet-pointer.ts).
     api.onProbe((x, y) => {
       try {

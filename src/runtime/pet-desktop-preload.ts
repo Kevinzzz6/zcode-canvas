@@ -1,8 +1,8 @@
 // Preload of the desktop-mode pet page only (pet-desktop.html, in its own session partition). The
-// page gets exactly what the pet needs and nothing else: its payload, facing and probes in, its pointer
-// reports, drags and errors out.
+// page gets exactly what the pet needs and nothing else: its payload, facing, hovering and probes in,
+// its pointer reports, drags and errors out.
 import { contextBridge, ipcRenderer } from "electron";
-import { CHANNEL_PET, CHANNEL_PET_DRAG, CHANNEL_PET_FACING, CHANNEL_PET_GET, CHANNEL_PET_LOG, CHANNEL_PET_POINTER, CHANNEL_PET_PROBE } from "../shared/protocol.ts";
+import { CHANNEL_PET, CHANNEL_PET_DRAG, CHANNEL_PET_FACING, CHANNEL_PET_GET, CHANNEL_PET_HOVER, CHANNEL_PET_LOG, CHANNEL_PET_POINTER, CHANNEL_PET_PROBE } from "../shared/protocol.ts";
 
 contextBridge.exposeInMainWorld("zcodeCanvasPet", {
   get: (): Promise<unknown> => ipcRenderer.invoke(CHANNEL_PET_GET),
@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld("zcodeCanvasPet", {
   },
   onFacing: (listener: (left: boolean) => void) => {
     ipcRenderer.on(CHANNEL_PET_FACING, (_event, left: unknown) => listener(left === true));
+  },
+  onHover: (listener: (on: boolean) => void) => {
+    ipcRenderer.on(CHANNEL_PET_HOVER, (_event, on: unknown) => listener(on === true));
   },
   onProbe: (listener: (x: number, y: number) => void) => {
     ipcRenderer.on(CHANNEL_PET_PROBE, (_event, point: { x?: unknown; y?: unknown } | null) => {

@@ -1,12 +1,11 @@
-// Reads ZCode's per-request usage rows (`model_usage`) for the pet's speed readout, and the name of
-// the folder a session works in (`session.directory`, its last part only). Kept free of
+// Reads ZCode's per-request usage rows (`model_usage`) for the pet's speed readout. Kept free of
 // electron imports so it can be tested outside ZCode. Read-only and brief: every read opens the
 // database read-only, runs one indexed query and closes it again, so nothing of Canvas stays open
 // on ZCode's file; it never writes and never waits for a lock. A busy or unreadable database only
 // means no figure this time; after a failure reads pause for a while instead of retrying each poll.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { folderName, type UsageRow, type UsageSource } from "../shared/pet-tps.ts";
+import type { UsageRow, UsageSource } from "../shared/pet-tps.ts";
 
 /** Where ZCode keeps it (adapters storage/session-store/paths.ts), or its ZCODE_SESSION_DB_PATH override. */
 export function zcodeUsageDb(env: NodeJS.ProcessEnv = process.env): string {
@@ -22,9 +21,6 @@ const TURN = `select ${COLUMNS} from model_usage where session_id = ? and turn_i
 const RECENT_LIMIT = 20;
 const SESSION_RECENT = `select ${COLUMNS} from model_usage where session_id = ? and +query_source = 'main_turn' and first_token_at is not null order by started_at desc limit ${RECENT_LIMIT}`;
 const ANY_RECENT = `select ${COLUMNS} from model_usage where +query_source = 'main_turn' and first_token_at is not null order by started_at desc limit ${RECENT_LIMIT}`;
-
-/** The folder the session works in; only its last part leaves this file. */
-const PROJECT = "select directory from session where id = ?";
 
 const PAUSE_MS = 10_000;
 
@@ -69,10 +65,6 @@ export function createUsageReader(file: string, now: () => number = Date.now): U
 
   return {
     turn: (sessionId, turnId) => query(TURN, sessionId, turnId),
-    project(sessionId) {
-      const directory = read(PROJECT, sessionId)[0]?.directory;
-      return typeof directory === "string" ? folderName(directory) : null;
-    },
     recent(sessionId) {
       const own = query(SESSION_RECENT, sessionId);
       return own.length ? own : query(ANY_RECENT);

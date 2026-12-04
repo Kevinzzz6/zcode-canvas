@@ -1,7 +1,7 @@
 // The desktop pet's settings (config.json `pet`) and the payload the runtime sends to the page.
 // Pure, no node or DOM imports: the main process, the preload and the panel all use it.
 import { PET_MOODS, type PetMood } from "./pet-state.ts";
-import { decodeTps, type PetTps } from "./pet-tps.ts";
+import { decodeView, type TpsView } from "./pet-tps.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 
 export type PetSound = "duck" | "fx1";
@@ -108,11 +108,11 @@ export interface PetPayload {
   pet: ResolvedPet;
   mood: PetMood;
   assets: PetAssets;
-  /** The speed readout; null while there is none, or with the readout off. Absent from older mains. */
-  tps: PetTps | null;
+  /** The speed readout: the figure in the bubble, how many conversations run, and the last figure for the pointer; null with the readout off. Absent from older mains. */
+  tps: TpsView | null;
 }
 
-export function encodePet(pet: ResolvedPet, mood: PetMood, assets: PetAssets, tps: PetTps | null = null): PetPayload {
+export function encodePet(pet: ResolvedPet, mood: PetMood, assets: PetAssets, tps: TpsView | null = null): PetPayload {
   return { v: PROTOCOL_VERSION, pet, mood, assets, tps };
 }
 
@@ -122,5 +122,5 @@ export function decodePet(payload: unknown): Omit<PetPayload, "v"> | null {
   const { v, pet, mood, assets, tps } = payload as Partial<PetPayload>;
   if (v !== PROTOCOL_VERSION || !pet || !assets || !PET_MOODS.includes(mood as PetMood)) return null;
   // Whether desktop mode applies was decided by the main process; only the shape is checked here.
-  return { pet: resolvePet(pet, true, true), mood: mood as PetMood, assets, tps: decodeTps(tps) };
+  return { pet: resolvePet(pet, true, true), mood: mood as PetMood, assets, tps: decodeView(tps) };
 }

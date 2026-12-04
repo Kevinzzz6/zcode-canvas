@@ -4,7 +4,7 @@
 // Kept free of electron imports so it can be tested outside ZCode; main.ts only wires IPC to it.
 import { encodePet, resolvePet, type PetAssets, type PetPayload, type ResolvedPet } from "../shared/pet.ts";
 import { createMoodStabilizer, createPetTracker, parseLogLine, parsePromptNotification, PET_TIMING, type PetMood } from "../shared/pet-state.ts";
-import { createTpsTracker, parseTpsLine, sameTps, type PetTps, type UsageSource } from "../shared/pet-tps.ts";
+import { createTpsTracker, parseTpsLine, sameView, type TpsView, type UsageSource } from "../shared/pet-tps.ts";
 import { createLogTail } from "./pet-log.ts";
 
 /** A page that gets the pet's payloads: a ZCode main window's, or the desktop pet's. */
@@ -37,8 +37,8 @@ interface PetServiceDeps {
 export function createPetService({ assets, logDir, usage, pages, send, log, pollMs = 500, now = Date.now }: PetServiceDeps) {
   let pet = resolvePet(undefined);
   let mood: PetMood = "idle";
-  /** The reading each page was last sent. */
-  const sent = new Map<string, PetTps | null>();
+  /** The readout each page was last sent. */
+  const sent = new Map<string, TpsView | null>();
   let running: {
     tracker: ReturnType<typeof createPetTracker>;
     speed: ReturnType<typeof createTpsTracker>;
@@ -76,7 +76,7 @@ export function createPetService({ assets, logDir, usage, pages, send, log, poll
     const all = pages();
     // The database is touched only with the readout on, and only for pages that show the pet; the
     // log is followed for it either way. A failed read shows nothing rather than an old figure.
-    let readings = new Map<string, PetTps | null>();
+    let readings = new Map<string, TpsView>();
     if (pet.tps) {
       try {
         readings = running.speed.readings(now(), usage, all.filter((page) => page.shows));
@@ -90,8 +90,9 @@ export function createPetService({ assets, logDir, usage, pages, send, log, poll
     const present = new Set<string>();
     for (const page of all) {
       present.add(page.id);
-      const next = readings.get(page.id) ?? null;
-      const changed = !sameTps(next, sent.get(page.id) ?? null);
+      const view = readings.get(page.id);
+      const next = view && (view.reading || view.busy || view.last) ? view : null;
+      const changed = !sameView(next, sent.get(page.id) ?? null);
       sent.set(page.id, next);
       if (moodChanged || changed) deliver(page.id);
     }
