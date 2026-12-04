@@ -26,9 +26,6 @@ const requestDone = (fields: Record<string, unknown> = {}, querySource = "main_t
   line("model.request.completed", { status: "completed", durationMs: 4071, ...fields }, { querySource, modelId: "GLM-5.3", totalTokens: "[Redacted]" });
 const firstContent = (at: number, fields: Record<string, unknown> = {}, querySource = "main_turn") =>
   line("ttft.model.first_content", { module: "adapters.model", ...fields }, { querySource, at, outputKind: "tool", modelId: "GLM-5.3" });
-/** The AI SDK's summary of a request's stream, logged as it ends (ZCode 3.18.2, trimmed). */
-const streamDone = (at: number, chunkCounts: Record<string, number>, fields: Record<string, unknown> = {}) =>
-  line("model.sdk.stream.completed", { module: "adapters.model", timestamp: new Date(at).toISOString(), status: "completed", ...fields }, { querySource: "main_turn", modelId: "zapi/claude-opus-5.5-K", transport: "sse", chunkCounts: { start: 1, "reasoning-delta": 0, "text-delta": 0, "tool-input-delta": 0, finish: 1, ...chunkCounts }, usage: { outputTokens: "[Redacted]" } });
 const ended = (fields: Record<string, unknown> = {}) => line("turn.completed", { status: "completed", ...fields });
 
 /** Node 20 (which CI runs) has no node:sqlite: the reader's own tests need it, the rest do not. */
@@ -78,7 +75,7 @@ test("unfinished, empty or instant requests tell no speed", () => {
   assert.equal(pace([row(0, 1000, null, 500)]), null, "not finished");
   assert.equal(pace([row(0, 1000, 5000, 0)]), null, "nothing written");
   assert.equal(pace([row(0, 1000, 1000, 300)]), null, "no time passed");
-  assert.equal(pace([row(0, 1000, 1100, 300)]), null, "a burst too short to time");
+  assert.deepEqual(measurePace([row(0, 1000, 1100, 300)]), { value: 300 * 1000 / 1100, buffered: true, wait: null }, "a burst too fast to time: from start");
   assert.equal(pace([row(0, 1000, 3000, 4)]), null, "too few tokens");
 });
 
@@ -432,46 +429,30 @@ test("the service sends each page its own reading, and none to pages that hide t
   assert.equal(service.payload("b").tps, null, "a closed page is forgotten");
 });
 
-test("a response a relay buffered and flushed at the end is timed from the request's start", () => {
-  // 1800 tokens whose first token came 300 ms before the end, in 4 chunks: 6000 tok/s, impossible.
-  const relayed = row(10_000, 19_700, 20_000, 1800);
-  const flushed = [{ at: 19_990, chunks: 4 }];
-  assert.equal(pace([relayed]), 6000, "without the stream's summary the window is taken at its word");
-  assert.equal(pace([row(10_000, 19_800, 20_000, 1800)]), null, "flushed in the last 200 ms: too short to time, nothing showed");
-  assert.equal(pace([row(10_000, 19_800, 20_000, 1800)], { streams: flushed }), 180);
-  assert.deepEqual(measurePace([relayed], { streams: flushed }), { value: 180, buffered: true, wait: null }, "1800 tokens over the 10 s since the request started");
-  // The same burst, really streamed in 600 chunks: a fast model, left as it is.
-  assert.deepEqual(measurePace([relayed], { streams: [{ at: 19_990, chunks: 600 }] }), { value: 6000, buffered: false, wait: 9700 });
-  // Big chunks at a believable pace (some direct streams send ~30 tokens per chunk): left as it is.
-  assert.deepEqual(measurePace([row(0, 1000, 21_000, 3000)], { streams: [{ at: 20_990, chunks: 100 }] }), { value: 150, buffered: false, wait: 1000 });
-  // A tool call that came in one piece, with no first token of its own: timed from start, not dropped.
-  assert.equal(pace([row(0, null, 4000, 400)], { streams: [{ at: 3990, chunks: 1 }] }), 100);
-  assert.equal(pace([row(0, 1000, 3000, 200)], { fromStart: true }), (200 * 1000) / 3000, "a session known to buffer: from start");
-  assert.equal(pace([relayed], { streams: [{ at: 25_000, chunks: 4 }] }), 6000, "another request's summary does not count");
+test("a request too fast to have been seen writing is left out; with nothing left, the turn is timed from start", () => {
+  // Claude Opus, thinking without streaming the thought: 358 output tokens, the visible tail of
+  // them in the last 145 ms after a 15.9 s wait. Taken at its word: 2469 tokens per second.
+  const hidden = row(0, 15_892, 16_037, 358);
+  const writing = row(20_000, 21_000, 28_700, 1053);
+  assert.deepEqual(measurePace([writing, hidden]), { value: 1053 * 1000 / 7700, buffered: false, wait: 1000 }, "the request seen writing alone");
+  assert.deepEqual(measurePace([hidden]), { value: 358 * 1000 / 16_037, buffered: true, wait: null }, "nothing else: from start, waiting included");
+  // A relay that flushed 1800 tokens 300 ms before the end of a 10 s request: the same.
+  assert.deepEqual(measurePace([row(10_000, 19_700, 20_000, 1800)]), { value: 180, buffered: true, wait: null });
+  assert.equal(pace([row(0, 1000, 3000, 1200)]), 600, "600 itself is believed");
+  assert.equal(pace([row(0, null, 4000, 400)]), null, "a request without a first token is still left out, not timed from start");
+  assert.equal(pace([row(0, null, 4000, 400), hidden]), (400 + 358) * 1000 / (4000 + 16_037), "unless the turn is timed from start anyway");
 });
 
-test("log stream summaries are read from the line's own time and its delta chunks only", () => {
-  const event = parseTpsLine(streamDone(Date.UTC(2026, 10, 17, 2, 0, 0), { "reasoning-delta": 11, "text-delta": 2, "tool-input-delta": 2, "tool-call": 1 }));
-  assert.deepEqual(event?.stream, { at: Date.UTC(2026, 10, 17, 2, 0, 0), chunks: 15 });
-  assert.equal(parseTpsLine(streamDone(0, {}, { timestamp: "soon" }))?.stream, undefined);
-});
-
-test("a relay's turn shows a believable figure instead of none, and its next warmup knows", () => {
-  const usage = fakeUsage({}, { [MAIN]: [row(0, 9700, 10_000, 1500)] });
+test("a turn not seen writing shows a believable figure, and its next warmup leaves those requests out", () => {
+  const usage = fakeUsage({}, { [MAIN]: [row(0, 9700, 10_000, 1500), row(20_000, 21_000, 25_000, 400)] });
   const tracker = createTpsTracker();
   feed(tracker, started(), 0);
-  assert.equal(one(tracker, 0, usage.source)?.value, 5000, "before anything is known, the history looks absurdly fast");
-  // Two requests flushed 100 ms before their end: 200 ms in all, too short to time, so nothing showed.
+  assert.equal(one(tracker, 0, usage.source)?.value, 100, "the history's 5000/s request is not counted");
   usage.rows[`${MAIN} ${T1}`] = [row(1000, 5900, 6000, 600), row(6100, 9900, 10_000, 400)];
-  assert.equal(pace(usage.rows[`${MAIN} ${T1}`]!), null);
-  feed(tracker, streamDone(5990, { "reasoning-delta": 3, "tool-input-delta": 1 }), 5990);
   feed(tracker, requestDone(), 6000);
-  feed(tracker, streamDone(9990, { "text-delta": 2 }), 9990);
   feed(tracker, requestDone(), 10_000);
   feed(tracker, ended(), 10_000);
-  assert.deepEqual(one(tracker, 10_000, usage.source), { turn: 1, phase: "final", value: 1000 * 1000 / 8900, source: null, buffered: true }, "its waits are the relay's, not shown");
-  feed(tracker, started({ turnId: T2 }), 11_000);
-  assert.deepEqual(one(tracker, 11_000, usage.source), { turn: 2, phase: "warmup", value: 150, source: null }, "1500 tokens over 10 s, not 5000/s");
+  assert.deepEqual(one(tracker, 10_000, usage.source), { turn: 1, phase: "final", value: 1000 * 1000 / 8900, source: null, buffered: true }, "from start; no wait of its own to show");
 });
 
 test("the final figure carries the turn's wait for first tokens; decoded only when plausible", () => {

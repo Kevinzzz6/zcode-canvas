@@ -85,59 +85,47 @@ type TpsTiming = typeof TPS_TIMING;
 const MIN_TOKENS = 8;
 const MIN_MS = 250;
 
-/** A request's stream as the log summed it up when it ended: when, and in how many delta chunks. */
-export interface StreamSummary {
-  at: number;
-  chunks: number;
-}
-
 /** What the log adds to a turn's rows. */
 export interface PaceHints {
   /** First-token times, for rows that lack their own. */
   firstTokens?: readonly number[];
-  streams?: readonly StreamSummary[];
-  /** Time every row from its start: the session's streams are known to come buffered. */
-  fromStart?: boolean;
 }
 
 /**
- * Relays that buffer a response and flush it in a few large pieces at the end make the window from
- * first token to completion meaningless: it no longer covers the writing. Measured on real streams,
- * direct streams carry 1–12 tokens per chunk (some up to ~30, but then spread over hundreds of
- * chunks at a plausible speed); buffering relays carry 16–350 tokens per chunk and appear to write
- * thousands of tokens per second. Both together mark a buffered response.
+ * Faster than this from first token to completion, a request was not seen writing. Either a relay
+ * buffered the response and flushed it at the end, or the model thought before its first visible
+ * token without streaming the thought, and the thought's tokens count as output all the same: the
+ * window covers only the tail. Measured on ZCode's usage table: models that do not think stay under
+ * 340 (DeepSeek V4 Flash, 1 of 790 requests over), while 12% of Claude Opus requests appear to
+ * write at 600 to 7000 tokens per second.
  */
-const BURST_TOKENS_PER_CHUNK = 16;
 const BURST_RATE = 600;
-
-function buffered(row: UsageRow, end: number, first: number | undefined, stream: StreamSummary | undefined): boolean {
-  if (!stream || !(stream.chunks > 0) || row.outputTokens / stream.chunks <= BURST_TOKENS_PER_CHUNK) return false;
-  return first === undefined || end <= first || (row.outputTokens * 1000) / (end - first) > BURST_RATE;
-}
 
 /**
  * Σ output tokens / Σ time from first token to completion: the speed of the writing itself, without
  * the wait for the first token or the time tools take. A row without its own first token borrows
- * one of the log's first-token times that falls within the request; rows with neither are left out.
- * A buffered response is timed from the request's start instead, the only bound left: its figure
- * includes the wait for the first token. `buffered` says whether any row was.
+ * one of the log's first-token times that falls within the request. Rows without a first token,
+ * or not seen writing (see BURST_RATE), are left out. When that leaves nothing to time and some row
+ * was left out for its speed, the turn is timed from each request's start instead, the only bound
+ * left: its figure includes the wait for the first token, and `buffered` says so.
  */
 export function measurePace(rows: readonly UsageRow[], hints: PaceHints = {}): { value: number | null; buffered: boolean; wait: number | null } {
-  let tokens = 0;
-  let ms = 0;
-  let anyBuffered = false;
-  let waited = 0;
-  let waits = 0;
+  let tokens = 0, ms = 0;
+  /** From each request's start, for when no row could be timed from its first token. */
+  let allTokens = 0, allMs = 0;
+  let waited = 0, waits = 0;
+  let unseen = false;
   for (const row of rows) {
     const end = row.completedAt;
-    if (end === null || !(row.outputTokens > 0)) continue;
-    let first = row.firstTokenAt ?? hints.firstTokens?.find((at) => at >= row.startedAt && at <= end);
-    const stream = hints.streams?.find((each) => each.at >= row.startedAt && each.at <= end + STREAM_SLACK_MS);
-    if (hints.fromStart || buffered(row, end, first, stream)) {
-      first = row.startedAt;
-      anyBuffered ||= !hints.fromStart;
-    }
+    if (end === null || !(row.outputTokens > 0) || end <= row.startedAt) continue;
+    allTokens += row.outputTokens;
+    allMs += end - row.startedAt;
+    const first = row.firstTokenAt ?? hints.firstTokens?.find((at) => at >= row.startedAt && at <= end);
     if (first === undefined || end <= first) continue;
+    if ((row.outputTokens * 1000) / (end - first) > BURST_RATE) {
+      unseen = true;
+      continue;
+    }
     tokens += row.outputTokens;
     ms += end - first;
     if (first > row.startedAt) {
@@ -145,11 +133,12 @@ export function measurePace(rows: readonly UsageRow[], hints: PaceHints = {}): {
       waits++;
     }
   }
-  return { value: tokens >= MIN_TOKENS && ms >= MIN_MS ? (tokens * 1000) / ms : null, buffered: anyBuffered, wait: waits ? waited / waits : null };
+  const timed = (t: number, m: number) => (t >= MIN_TOKENS && m >= MIN_MS ? (t * 1000) / m : null);
+  const value = timed(tokens, ms);
+  if (value !== null) return { value, buffered: false, wait: waits ? waited / waits : null };
+  const fromStart = unseen ? timed(allTokens, allMs) : null;
+  return { value: fromStart, buffered: fromStart !== null, wait: null };
 }
-
-/** The stream's summary is logged as it ends, just before the row's completion time is taken. */
-const STREAM_SLACK_MS = 50;
 
 export function pace(rows: readonly UsageRow[], hints: PaceHints = {}): number | null {
   return measurePace(rows, hints).value;
@@ -180,14 +169,10 @@ interface TpsEvent {
   /** ttft.model.first_content: when the request's first token (text, reasoning or tool) came. */
   at?: number;
   modelId?: string;
-  /** model.sdk.stream.completed: when it was logged and its text, reasoning and tool-input delta chunks. */
-  stream?: StreamSummary;
 }
 
 /** Cheap prefilter, like pet-state.ts's. */
-const RELEVANT = /"event":"(?:turn\.(?:started|completed|failed)|model\.request\.completed|ttft\.model\.first_content|model\.sdk\.stream\.completed)"/;
-
-const DELTA_CHUNKS = ["text-delta", "reasoning-delta", "tool-input-delta"];
+const RELEVANT = /"event":"(?:turn\.(?:started|completed|failed)|model\.request\.completed|ttft\.model\.first_content)"/;
 
 /** Subagents report to their parent's turn; their speed is not the main session's. */
 const SUBAGENT_PREFIX = "sess_subagent_";
@@ -217,12 +202,6 @@ export function parseTpsLine(line: string): TpsEvent | null {
     at: typeof at === "number" && Number.isFinite(at) ? at : undefined,
     modelId: text(context.modelId),
   };
-  if (event === "model.sdk.stream.completed") {
-    const loggedAt = Date.parse(text(entry.timestamp) ?? "");
-    const counts = record(context.chunkCounts);
-    const chunks = DELTA_CHUNKS.reduce((sum, kind) => sum + (typeof counts[kind] === "number" && Number.isFinite(counts[kind]) ? (counts[kind] as number) : 0), 0);
-    if (Number.isFinite(loggedAt)) parsed.stream = { at: loggedAt, chunks };
-  }
   return parsed;
 }
 
@@ -232,8 +211,6 @@ interface Turn {
   turnId: string;
   /** First-token times from the log, for rows that lack their own. */
   firstTokens: number[];
-  /** Stream summaries from the log, to tell buffered responses. */
-  streams: StreamSummary[];
   /** The model of its latest request, from the log. */
   model: string | null;
   /** Rows changed since they were last read. */
@@ -260,13 +237,11 @@ export function createTpsTracker(timing: TpsTiming = TPS_TIMING) {
   /** The shared fallback. */
   let focus: Turn | null = null;
   let seq = 0;
-  /** Sessions whose responses came buffered, by a relay (see BURST_TOKENS_PER_CHUNK). */
-  const bufferedSessions = new Set<string>();
   /** Folder names by session, once read; a session never moves. */
   const projects = new Map<string, string | null>();
 
   function begin(sessionId: string, turnId: string, now: number): Turn {
-    const next: Turn = { seq: ++seq, sessionId, turnId, firstTokens: [], streams: [], model: null, dirty: true, prior: undefined, pace: null, wait: null, buffered: false, endedAt: null, at: now };
+    const next: Turn = { seq: ++seq, sessionId, turnId, firstTokens: [], model: null, dirty: true, prior: undefined, pace: null, wait: null, buffered: false, endedAt: null, at: now };
     turns.set(sessionId, next);
     if (!focus || focus.sessionId === sessionId) focus = next;
     return next;
@@ -290,14 +265,12 @@ export function createTpsTracker(timing: TpsTiming = TPS_TIMING) {
         if (event.turnId) begin(event.sessionId, event.turnId, now);
         return;
       case "ttft.model.first_content":
-      case "model.sdk.stream.completed":
       case "model.request.completed": {
         const open = requestTurn(event, now);
         if (!open) return;
         open.at = now;
         if (event.modelId) open.model = event.modelId;
         if (event.event === "model.request.completed") open.dirty = true;
-        else if (event.stream) open.streams.push(event.stream);
         else if (event.at !== undefined) open.firstTokens.push(event.at);
         return;
       }
@@ -316,11 +289,9 @@ export function createTpsTracker(timing: TpsTiming = TPS_TIMING) {
 
   /** The turn's reading, its rows read if anything changed; null for a turn stopped before writing anything. */
   function measure(turn: Turn, usage: UsageSource): PetTps | null {
-    // The log holds no stream summaries for history: a session seen buffering times it all from start.
-    if (turn.prior === undefined && turn.endedAt === null) turn.prior = pace(usage.recent(turn.sessionId), { fromStart: bufferedSessions.has(turn.sessionId) });
+    if (turn.prior === undefined && turn.endedAt === null) turn.prior = pace(usage.recent(turn.sessionId));
     if (turn.dirty) {
-      const measured = measurePace(usage.turn(turn.sessionId, turn.turnId), { firstTokens: turn.firstTokens, streams: turn.streams });
-      if (measured.buffered) bufferedSessions.add(turn.sessionId);
+      const measured = measurePace(usage.turn(turn.sessionId, turn.turnId), { firstTokens: turn.firstTokens });
       turn.pace = measured.value;
       turn.wait = measured.wait;
       turn.buffered = measured.buffered;
@@ -332,7 +303,7 @@ export function createTpsTracker(timing: TpsTiming = TPS_TIMING) {
         return null;
       }
       const final: PetTps = { turn: turn.seq, phase: "final", value: turn.pace, source: null };
-      // A buffered turn's waits end when the relay flushed, not when the model began: not shown.
+      // Timed from start, the turn has no wait for first tokens of its own to show.
       if (turn.buffered) final.buffered = true;
       else if (turn.wait !== null) final.wait = turn.wait;
       return final;
