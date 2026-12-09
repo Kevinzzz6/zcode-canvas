@@ -44,7 +44,7 @@
 | 托盘菜单整体重建时调用 `Tray.setContextMenu` | `desktopTray.ts` 的 `rebuildContextMenu` | `src/runtime/main.ts` 的 `wrapTrayMenu` | Windows 托盘入口消失 |
 | 快捷键录制状态的 IPC 通道 `zcode:set-shortcut-recording-active` | `packages/shared/src/channels.ts` 的 `SetShortcutRecordingActive` | `src/shared/protocol.ts`、`src/runtime/main.ts` 的 `observeZCodeIpc` | 录制快捷键期间 Canvas 快捷键不再让位 |
 | 卡片通知的 IPC 通道 `zcode:show-task-notification`：渲染层弹出提问或审批卡片时发送（ZCode 设置里的“通知”关闭时不发；只发当前打开的会话；切换到会话时已存在的卡片不发），载荷 `{ taskId: 会话 id, status: "permission_request" \| "elicitation_request", requestId: 卡片 id }` | `packages/shared/src/channels.ts` 的 `ShowTaskNotification`、`validation.ts` 的 `taskNotificationPayloadSchema`、`ui/src/hooks/useTaskNotifications.ts` | `src/runtime/main.ts` 的 `observeZCodeIpc`、`src/shared/pet-state.ts` 的 `parsePromptNotification` | 桌宠不再显示“等你回应” |
-| Electron fuse：asar 完整性校验关闭，RunAsNode 开启 | `ZCode.exe` 的打包配置 | 整个补丁方案 | 完整性校验一旦开启，补丁方案整体失效（见第 5 节） |
+| Electron 的 `EnableEmbeddedAsarIntegrityValidation` fuse 必须为关闭。补丁方案还依赖 `RunAsNode` 开启 | Windows 和 Linux 的 ZCode 可执行文件。macOS 的 `Electron Framework`，包括通用二进制的每个架构切片 | `src/installer/integrity.ts` 的 `assertAsarIntegrityDisabled`，由 `src/installer/zcode.ts` 的 `applyPatch` 和 Windows 延后替换流程 `runPendingSwap` 调用 | 完整性校验启用或 fuse 状态无法确认时，Canvas 拒绝改写 `app.asar`（见第 5 节） |
 | 事件日志的位置和文件名：`ZCODE_LOG_DIR`，否则 `~/.zcode/cli/log/zcode-<本地日期>.jsonl`，每行一个 JSON，只追加 | `apps/zcode-cli/packages/adapters/src/logging/index.ts`、`retention.ts` 的 `formatLocalLogDate` | `src/runtime/pet-log.ts` | 桌宠一直待机 |
 | ZCode 用 `BrowserWindow` 列表挑窗口（`isLastWindow`、OAuth 深链与更新弹窗里 `getAllWindows()[0]` 的兜底、`browser-window-created`），并靠 `window-all-closed` 在 macOS/Linux 上退出；任何还开着的 `BaseWindow` 都会让 `window-all-closed` 不触发 | `packages/desktop/src/main/index.ts`、`desktopOAuthDeepLink.ts`、`autoUpdater.ts`、`forceUpdatePrompt.ts` | `src/runtime/pet-desktop.ts`（桌面桌宠用 `BaseWindow`，这些逻辑都看不到它）、`src/runtime/main.ts` 的 `track`/`syncDesktopPet`（主窗口页面清零时同步销毁桌宠） | ZCode 改成按 `BaseWindow` 挑窗口时，可能选中桌宠；销毁时机失效时，ZCode 关完窗口不退出（只能在任务管理器结束），这是桌面模式最需要回归的一条 |
 | ZCode 的 ARMS 采集脚本经全局 `web-contents-created` 注入所有页面（含 Canvas 自建的桌宠页面），回传依赖默认会话里的 `arms-rum-preload.cjs` | ZCode 主进程的遥测初始化 | `src/runtime/pet-desktop.ts` 的独立会话分区 `zcode-canvas-pet` | 桌宠页面里仍会出现 `ArmsRumBrowser`、`RumSDK`，但独立分区里没有回传通道，控制台打出 `ArmsEventBridge is not available, events dropped`，数据被丢弃；若 ZCode 改成别的回传方式，桌宠页面可能被当成 ZCode 页面上报 |
@@ -121,7 +121,7 @@
 
 ## 5. 退路
 
-- **ZCode 开启 asar 完整性校验：** 补丁方案失效。Canvas 应该检测到这种情况，拒绝打补丁并明确提示用户，不去尝试绕过。
+- **`apply` 只接受已确认关闭 ASAR 完整性校验的构建。** 启用校验、目标 fuse 已移除或无法读取时，`apply` 会提示原因并停止。Windows 延后替换的补丁也要通过检查，否则取消挂起的替换。现有补丁仍可通过 `restore` 还原。macOS 的 `ElectronAsarIntegrity` 记录启用校验后使用的哈希，是否启用由 fuse 决定。Electron 目前在 macOS 和 Windows 执行该校验，Canvas 在 Linux 上也要求 fuse 确认为关闭。[Electron 的 ASAR 完整性说明](https://www.electronjs.org/docs/latest/tutorial/asar-integrity)
 - **长期方向：** 向上游 `zai-org/ZCode` 提议官方的用户 CSS 扩展点，以 theme.json format 1 作为参考实现。一旦官方支持，就不再需要改 `app.asar`，第 3 节的大部分依赖也都可以删除。
 
 ## 6. 不做的事
@@ -148,9 +148,9 @@
 |---|---|---|
 | **分发走 npm 包和 GitHub Release**，用户用 `npm install -g zcode-canvas` 或 `npx zcode-canvas apply` 安装；clone 后自己编译只用于开发 | 安装门槛决定有多少人真正用起来；CLI 是单个 JS 文件，不需要用户编译 | 已实施（0.5.0） |
 | **官方更新后由用户手动 `apply`，不自动重打补丁** | 见第 6 节。省下的只是一条命令，代价是和官方安装器竞争时序、依赖没有文档的外部行为，还要起隐藏的 PowerShell 进程，容易被安全软件当成恶意行为 | 已实施；自动恢复的代码已删除 |
-| **打补丁前检测 asar 完整性校验**：Windows 和 Linux 读可执行文件里的 Electron fuse 标记，macOS 查 `Info.plist` 的 `ElectronAsarIntegrity`；检测到开启就拒绝打补丁并说明原因，不尝试绕过 | 官方一旦开启校验，打过补丁的 ZCode 会无法启动，直接违反第 1 节的安全底线。第 5 节只写了“应该检测”，这一条把它定为发版的前置条件 | 待实现，优先级最高 |
+| **打补丁前只读检测 ASAR 完整性校验** | 启用校验的 ZCode 在 `app.asar` 被修改后会拒绝启动，违反第 1 节的安全底线。这项检查是发版前置条件 | 已实现，待发布。各平台的检测行为见第 3 节和第 5 节 |
 | **把 ZCode 插件作为第二个入口**：一个 skill 和 `/canvas` 命令，让用户在 ZCode 里直接用自然语言换主题、调外观，由 AI 调用 CLI；再带一个 `SessionStart` hook，发现补丁丢了就提醒用户运行 `apply` | 插件和 hooks 是 ZCode 官方支持的扩展点，更新后仍在，不依赖第 3 节的内部实现；hook 正好补上手动 `apply` 留下的提醒缺口。hook 只提醒、不自动执行 `apply`：自动执行需要用户授权，且没有验证过 | 计划中 |
-| **macOS 上留存 ZCode 的官方签名，`restore` 时放回，用 `restore` 在 Canvas 和 Computer Use 之间切换** | 重签名必须保留，ZCode 才能启动（第 6 节）；Computer Use 只认官方签名（第 3 节）。同一个被改动的 bundle 过不了这两道关，只能二选一。重签名只改写十几个代码文件，所以 `apply` 在重签之前把它们（约 225 MB）备份到 Canvas 目录，`restore` 还原 asar 之后放回去，`codesign --verify` 整包通过才算成功，否则重新签回 ad-hoc。两种模式各需重启一次 ZCode。不能还原的旧安装（官方签名已被覆盖且没有留底）如实提示重装 | 已实现，未发版。在未启动过的官方 3.18.2 副本上验证过：`restore` 后与官方镜像逐字节一致、签名通过、CUA 辅助程序的校验通过。在被启动过的真实安装上（受 macOS“App 管理”保护）还没有验证；同时生效要从 ZCode 那边解决（放宽校验，或提供官方的样式扩展点） |
+| **macOS 上留存 ZCode 的官方签名，`restore` 时放回，用 `restore` 在 Canvas 和 Computer Use 之间切换** | 重签名必须保留，ZCode 才能启动（第 6 节）；Computer Use 只认官方签名（第 3 节）。同一个被改动的 bundle 过不了这两道关，只能二选一。重签名只改写十几个代码文件，所以 `apply` 在重签之前把它们（约 225 MB）备份到 Canvas 目录，`restore` 还原 asar 之后放回去，`codesign --verify` 整包通过才算成功，否则重新签回 ad-hoc。两种模式各需重启一次 ZCode。不能还原的旧安装（官方签名已被覆盖且没有留底）如实提示重装 | 已随 0.7.0 发布。在从未启动过的官方 ZCode 3.18.2 隔离副本上，`restore` 后与官方镜像逐字节一致，签名和 Computer Use 辅助程序的启动与连接校验均通过。曾启动过的真实安装仍待验证，包括 macOS「App 管理」授权和实际 Computer Use 操作。两者同时生效需要 ZCode 放宽校验或提供官方样式扩展点。见 [macOS 验证记录](mac-test-plan.md) |
 | **CI 覆盖 Windows、macOS、Ubuntu 三个平台**，三个平台都跑类型检查、测试和构建 | 安装器、进程检测和 home 目录处理都按平台分支；只在一个平台跑测试，另外两个平台的分支等于没测 | 部分实施：目前只在 Ubuntu 上跑 |
 | **把第 3 节的依赖清单做成契约测试**：拉取最新的 `zai-org/ZCode`，检查清单里的选择器、token、IPC 通道和函数还在不在 | ZCode 改版时由 CI 先发现，而不是等用户报告“主题坏了” | 计划中 |
 | **长期目标是官方扩展点**，见第 5 节 | 只有官方支持用户 CSS，才能彻底不改 `app.asar` | 尚未向上游提议 |

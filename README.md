@@ -334,7 +334,7 @@ zcode-canvas wallpaper import "D:\SteamLibrary\steamapps\workshop\content\431960
 - 多一个页面进程，约 26 MB 内存，动画时约 1% CPU；随最后一个 ZCode 窗口关闭而销毁，不影响 ZCode 退出和更新。
 - Windows 从 0.4.0 起提供，macOS 从 0.5.0 起提供。Linux 上不提供：Wayland 下应用不能自己摆放窗口，也做不到“透明处穿透、不透明处可点”，开关不可用。
 
-状态来自 ZCode 自己写的事件日志 `~/.zcode/cli/log/zcode-<日期>.jsonl`，以及 ZCode 弹出提问或审批卡片时发出的通知；测速另外读 ZCode 的用量记录 `~/.zcode/cli/db/db.sqlite`，只读每次请求的 token 数和时间，以及对话所在的项目文件夹名，不读对话内容和标题；它还旁听 ZCode 窗口切换对话时发给主进程的会话 id。Canvas 在 ZCode 主进程里只读旁听，不开端口，不起额外进程。“等你回应”只对当前打开的会话生效，并且需要开着 ZCode 设置里的“通知”。这些都不是官方接口，ZCode 改版后她可能暂时只会待机，但不会影响 ZCode 本身。
+状态来自 ZCode 自己写的事件日志 `~/.zcode/cli/log/zcode-<日期>.jsonl`，以及 ZCode 弹出提问或审批卡片时发出的通知。测速另外读 ZCode 的用量记录 `~/.zcode/cli/db/db.sqlite`，查询每次请求的 token 数和时间戳，不读对话内容和标题。桌宠会监听 ZCode 窗口切换对话时发给主进程的会话 id。Canvas 在 ZCode 主进程里只读旁听，不开端口，不起额外进程。“等你回应”只对当前打开的会话生效，并且需要开着 ZCode 设置里的“通知”。这些都不是官方接口，ZCode 改版后她可能暂时只会待机，但不会影响 ZCode 本身。
 
 形象、气泡、台词和音效来自 [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget)（MIT），详见 [NOTICE.md](NOTICE.md)。
 
@@ -416,8 +416,8 @@ ZCode 装在非默认位置时，可以用 `--zcode <目录>` 指定。
 <br>
 
 - ZCode.app 不可写时加 `sudo`。建议先启动过一次 ZCode 再 `apply`。macOS Tahoe 实测带着 quarantine 标记也能正常打开，Canvas 重签后也会顺手清掉它，但旧系统版本可能仍要求先放行一次。
-- **签名、登录和钥匙串**：修改 `.app` 会破坏官方代码签名，Canvas 会自动做 ad-hoc 重签名，随后自检签名。真机实测（macOS Tahoe 25.4）：重签后启动正常，登录态、钥匙串和历史会话都不受影响，因为 ZCode 的凭据存放在本地文件里，不依赖钥匙串。重签名之前，Canvas 会把要被改写的文件（约 225 MB）留一份在 `~/.zcode-canvas/signature/`，`restore` 时把官方签名连 `app.asar` 一起放回去，所以还原后的 ZCode.app 和官方安装一模一样。在这之前用旧版 Canvas 装过的 ZCode.app，官方签名已经被覆盖、找不回来，需要重新安装一次 ZCode 再 `apply`。
-- **Computer Use**：ZCode 的 Computer Use（电脑操作）只服务官方签名的 ZCode，所以 macOS 上打补丁期间它用不了。要用的时候运行 `zcode-canvas restore` 并重启 ZCode（Canvas 外观也随之下线），之后随时可以再 `apply` 回来。`zcode-canvas status` 会写明现在能不能用。
+- **Canvas 会在修改 `.app` 后自动做 ad-hoc 重签名**，随后自检签名。此前的真机测试确认重签后启动正常，登录态、钥匙串和历史会话都不受影响。ZCode 的凭据存放在本地文件里。自 0.7.0 起，Canvas 在重签前将要被改写的文件（约 225 MB）备份到 `~/.zcode-canvas/signature/`，`restore` 时将官方签名和 `app.asar` 一起放回。逐字节还原和签名校验已在从未启动过的官方 ZCode 3.18.2 隔离副本上验证。曾启动过的真实安装仍待验证，包括 macOS「App 管理」授权。用旧版 Canvas 重签过且未留存官方签名的安装，需要重新安装一次 ZCode 再 `apply`。
+- **macOS 上的 Computer Use（电脑操作）需要官方签名**。要使用它，运行 `zcode-canvas restore` 并重启 ZCode，Canvas 外观也随之下线。之后可以再 `apply` 恢复 Canvas 外观。运行 `zcode-canvas status` 可查看签名状态和 ad-hoc 签名下的还原提示。还原过的隔离副本已通过 Computer Use 辅助程序的启动和连接校验，完整的 Computer Use 操作仍待在真实安装上验证。[macOS 验证记录](docs/mac-test-plan.md)
 - **毛玻璃材质**：macOS 的 ZCode 窗口官方就带 under-window vibrancy。`glass.material` 保持默认（`acrylic`）时沿用官方原生材质观感，不会透出壁纸；设为 `none` 会关闭 vibrancy，界面透明区域改为透出窗口后方的内容。想透出壁纸，调低 `glass.opacity` 即可。
 
 </details>

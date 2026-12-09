@@ -3,6 +3,7 @@ import { chownSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, re
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { BOOT_PATH, inspect, isPatchCurrent, readArchive, readFile, recordHashIsSound, writePatched, writeRestored, type PatchState } from "./asar.ts";
+import { assertAsarIntegrityDisabled } from "./integrity.ts";
 
 export interface Installation {
   dir: string;
@@ -375,6 +376,19 @@ function lastLines(stderr: string | Buffer | null): string {
   return String(stderr || "").trim().split("\n").slice(-3).join("\n").trim();
 }
 
+function executableIdentity(path: string): string {
+  const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+  return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+}
+
+function readPendingRecord(pending: string): PendingRecord | null {
+  try {
+    return JSON.parse(readFileSync(`${pending}.json`, "utf8")) as PendingRecord;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
 
 /** Body of the detached helper started by replaceArchive(). */
 export async function runPendingSwap(installDir: string, id: string) {
@@ -382,15 +396,35 @@ export async function runPendingSwap(installDir: string, id: string) {
   if (!install) return;
   const pending = pendingPath(install);
   const deadline = Date.now() + 7 * 24 * 3600 * 1000;
+  let isApply: boolean | undefined;
+  let checkedExecutable: string | undefined;
   while (Date.now() < deadline) {
-    if (!existsSync(pending) || !existsSync(`${pending}.json`)) return;
-    const record = JSON.parse(readFileSync(`${pending}.json`, "utf8")) as PendingRecord;
-    if (record.id !== id) return; // superseded by a newer apply/restore
+    if (!existsSync(pending)) return;
+    const record = readPendingRecord(pending);
+    if (record?.id !== id) return; // superseded by a newer apply/restore
+    let integrityAllowsSwap = true;
+    try {
+      // A restore must stay available. Inspect the parked archive so this works
+      // for pending records from older Canvas versions as well.
+      isApply ??= inspect(readArchive(pending)).patched;
+      if (isApply) {
+        const currentExecutable = executableIdentity(install.exe);
+        if (checkedExecutable !== currentExecutable) {
+          assertAsarIntegrityDisabled(install);
+          if (executableIdentity(install.exe) !== currentExecutable) throw new Error("ZCode changed during the integrity check");
+          checkedExecutable = currentExecutable;
+        }
+      }
+    } catch {
+      integrityAllowsSwap = false;
+    }
+    // Reading the parked archive or scanning the executable can take time;
+    // a new apply/restore may have replaced the pending record meanwhile.
+    if (readPendingRecord(pending)?.id !== id) return;
     const stat = statSync(install.asar);
-    if (stat.size !== record.asarSize || stat.mtimeMs !== record.asarMtimeMs) {
-      // ZCode was updated in the meantime; the prepared file is based on the old version.
-      rmSync(pending, { force: true });
-      rmSync(`${pending}.json`, { force: true });
+    if (!integrityAllowsSwap || stat.size !== record.asarSize || stat.mtimeMs !== record.asarMtimeMs) {
+      // A protected or updated install must not receive the prepared patch.
+      cancelPendingSwap(install);
       return;
     }
     try {
@@ -423,20 +457,24 @@ function verifyPatched(file: string, expectPatched: boolean) {
   if (state.patched !== expectPatched) throw new Error(`verification failed for ${file}`);
 }
 
-/**
- * `prepare` runs when the archive is about to be rewritten and nothing in the bundle has changed
- * yet. macOS uses it to copy the official signature aside before the re-sign overwrites it
- * (signature.ts); when it throws, nothing was touched.
- */
+interface ApplyOptions {
+  resign?: Resigner;
+  /** Deploy the runtime after the safety check, including for a current patch. */
+  setup?: (state: PatchState) => void;
+  /** macOS keeps the official signature just before a rewrite can overwrite it. */
+  beforeRewrite?: (install: Installation) => void;
+}
+
 export function applyPatch(
   install: Installation,
   canvasVersion: string,
   cliPath: string,
-  resign: Resigner = adHocResign,
-  prepare: (install: Installation) => void = () => {},
+  { resign = adHocResign, setup, beforeRewrite }: ApplyOptions = {},
 ): ReplaceOutcome | "unchanged" {
+  assertAsarIntegrityDisabled(install);
   const archive = readArchive(install.asar);
   const state = inspect(archive);
+  setup?.(state);
   // "Unchanged" needs the bootstrap this build would write, the patch format it stamps, and a
   // restore record whose hash is trustworthy — otherwise a patch from an older Canvas (old record
   // schema, old header shape, or a hash stamped from the wrong file) must be rewritten.
@@ -444,7 +482,7 @@ export function applyPatch(
     cancelPendingSwap(install);
     return "unchanged";
   }
-  prepare(install);
+  beforeRewrite?.(install);
   const prepared = `${install.asar}.canvas-tmp`;
   try {
     writePatched(readArchive(install.asar), prepared, canvasVersion);

@@ -293,22 +293,25 @@ function status(explicit?: string) {
 
 function apply(explicit?: string) {
   const install = locateZCode(explicit);
-  settleInterruptedPutBack(install);
-  deployRuntime(packageRoot, home);
-  if (!existsSync(paths.config(home))) writeConfig({ enabled: true, theme: null });
-  console.log(`✓ 运行时已安装到 ${paths.runtime(home)}`);
-  const state = readState(install);
-  console.log(`  ZCode ${state.zcodeVersion} @ ${install.dir}`);
-  // The re-sign that follows is about to overwrite the official macOS signature: keep it first.
-  const keep = (current: Installation) => {
-    if (process.platform !== "darwin") return;
-    const kept = keepSignature(home, current.dir, packageVersion(packageRoot));
-    // Under sudo this runs as root; hand the backup to the invoking user.
-    restoreOwnership(home);
-    if (kept.result === "saved")
-      console.log(`  已保留 ZCode 的官方签名（${Math.round(kept.bytes / 1e6)} MB，在 ${signatureBackupDir(home, current.dir)}），restore 时放回。`);
-  };
-  const outcome = applyPatch(install, packageVersion(packageRoot), cliPath, undefined, keep);
+  const version = packageVersion(packageRoot);
+  const outcome = applyPatch(install, version, cliPath, {
+    setup({ zcodeVersion }) {
+      settleInterruptedPutBack(install);
+      deployRuntime(packageRoot, home);
+      if (!existsSync(paths.config(home))) writeConfig({ enabled: true, theme: null });
+      console.log(`✓ 运行时已安装到 ${paths.runtime(home)}`);
+      console.log(`  ZCode ${zcodeVersion} @ ${install.dir}`);
+    },
+    beforeRewrite(current) {
+      if (process.platform !== "darwin") return;
+      // Keep the official files before the re-sign overwrites them.
+      const kept = keepSignature(home, current.dir, version);
+      // Under sudo this runs as root; hand the backup to the invoking user.
+      restoreOwnership(home);
+      if (kept.result === "saved")
+        console.log(`  已保留 ZCode 的官方签名（${Math.round(kept.bytes / 1e6)} MB，在 ${signatureBackupDir(home, current.dir)}），restore 时放回。`);
+    },
+  });
   if (outcome === "unchanged") console.log("✓ 补丁已是最新。运行时的更新在下次启动 ZCode 时生效。");
   else describeOutcome(outcome, "给 ZCode 打补丁");
   computerUseHint(install, signatureOf(install));

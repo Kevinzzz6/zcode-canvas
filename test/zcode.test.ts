@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { readArchive, writePatched, writeRestored } from "../src/installer/asar.ts";
+import { writeFuseFixture } from "./fuse-fixture.ts";
 import { makeArchive } from "./make-archive.ts";
 import {
   applyPatch,
@@ -10,6 +12,7 @@ import {
   exeName,
   installationAt,
   macZCodeRunning,
+  readState,
   removePatch,
   replaceDirectory,
   ResignError,
@@ -35,6 +38,7 @@ function fakeInstall(): Installation {
   makeArchive(resources);
   const install = installationAt(dir);
   assert.ok(install, "the fixture matches the platform's install layout");
+  writeFuseFixture(install);
   return install;
 }
 
@@ -43,10 +47,12 @@ const resigned = () => null;
 
 test("apply patches the archive, then reports it unchanged until the format or bootstrap moves", () => {
   const install = fakeInstall();
-  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, resigned), "replaced");
-  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, resigned), "unchanged");
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned }), "replaced");
+  let setups = 0;
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned, setup: () => setups++ }), "unchanged");
+  assert.equal(setups, 1, "existing patches still get their runtime updated");
   // Canvas version bumps alone do not rewrite the archive; only format/bootstrap changes do.
-  assert.equal(applyPatch(install, "9.9.9-other", import.meta.filename, resigned), "unchanged");
+  assert.equal(applyPatch(install, "9.9.9-other", import.meta.filename, { resign: resigned }), "unchanged");
 });
 
 test("a bundle that cannot be made ready for a patch is left untouched", () => {
@@ -58,22 +64,22 @@ test("a bundle that cannot be made ready for a patch is left untouched", () => {
   const cannotKeep = () => {
     throw new Error("cannot keep the signature");
   };
-  assert.throws(() => applyPatch(install, "0.0.0-test", import.meta.filename, resigned, cannotKeep), /cannot keep the signature/);
+  assert.throws(() => applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned, beforeRewrite: cannotKeep }), /cannot keep the signature/);
   assert.deepEqual(readFileSync(install.asar), before, "the archive was not replaced");
   assert.equal(statSync(`${install.asar}.canvas-tmp`, { throwIfNoEntry: false }), undefined);
   assert.equal(statSync(`${install.asar}.canvas-pending`, { throwIfNoEntry: false }), undefined);
   // With the bundle made ready the same patch goes through.
-  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, resigned), "replaced");
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned }), "replaced");
   // An up-to-date patch is not written again, so the bundle is not prepared again either.
   let prepared = 0;
-  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, resigned, () => prepared++), "unchanged");
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned, beforeRewrite: () => prepared++ }), "unchanged");
   assert.equal(prepared, 0);
 });
 
 test("a failed re-sign after the swap throws, but the patch itself stays applied", () => {
   const install = fakeInstall();
   assert.throws(
-    () => applyPatch(install, "0.0.0-test", import.meta.filename, () => "codesign: internal error"),
+    () => applyPatch(install, "0.0.0-test", import.meta.filename, { resign: () => "codesign: internal error" }),
     (error: unknown) => {
       assert.ok(error instanceof ResignError);
       assert.match(error.message, /app\.asar 已替换/);
@@ -84,22 +90,64 @@ test("a failed re-sign after the swap throws, but the patch itself stays applied
   );
   // The rename happened before the resign: the archive on disk is patched and clean to restore.
   assert.equal(removePatch(install, import.meta.filename, resigned), "replaced");
-  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, resigned), "replaced");
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned }), "replaced");
 });
 
-function parkPending(install: Installation, id: string): void {
-  writeFileSync(`${install.asar}.canvas-pending`, "patched-by-canvas");
+function parkPending(install: Installation, id: string, mode = "apply"): void {
+  const archive = readArchive(install.asar);
+  const pending = `${install.asar}.canvas-pending`;
+  if (mode === "apply") writePatched(archive, pending, "0.0.0-test");
+  else writeRestored(archive, pending);
   const stat = statSync(install.asar);
   writeFileSync(`${install.asar}.canvas-pending.json`, JSON.stringify({ id, asarSize: stat.size, asarMtimeMs: stat.mtimeMs }));
 }
+
+test("the ASAR integrity gate blocks writes and still permits restore", () => {
+  const install = fakeInstall();
+  const original = readFileSync(install.asar);
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned }), "replaced");
+  const patched = readFileSync(install.asar);
+  parkPending(install, "job-1");
+  writeFuseFixture(install, 0x31);
+  const change = () => assert.fail("a refused apply must stop before setup, backup and re-sign");
+  const options = { setup: change, beforeRewrite: change, resign: change };
+
+  assert.throws(() => applyPatch(install, "0.0.0-test", import.meta.filename, options), /已开启 ASAR 完整性校验/);
+  assert.deepEqual(readFileSync(install.asar), patched);
+  assert.equal(existsSync(`${install.asar}.canvas-tmp`), false);
+  assert.equal(existsSync(`${install.asar}.canvas-pending`), true);
+  assert.equal(removePatch(install, import.meta.filename, resigned), "replaced");
+  assert.deepEqual(readFileSync(install.asar), original);
+});
 
 test("the pending helper swaps the parked file in once it can", async () => {
   const install = fakeInstall();
   parkPending(install, "job-1");
   await runPendingSwap(install.dir, "job-1");
-  assert.equal(readFileSync(install.asar, "utf8"), "patched-by-canvas");
+  assert.equal(readState(install).patched, true);
   assert.equal(statSync(`${install.asar}.canvas-pending`, { throwIfNoEntry: false }), undefined);
   assert.equal(statSync(`${install.asar}.canvas-pending.json`, { throwIfNoEntry: false }), undefined);
+});
+
+test("the pending helper refuses a patch after the executable turns on ASAR integrity", async () => {
+  const install = fakeInstall();
+  const original = readFileSync(install.asar);
+  parkPending(install, "job-1");
+  writeFuseFixture(install, 0x31);
+  await runPendingSwap(install.dir, "job-1");
+  assert.deepEqual(readFileSync(install.asar), original);
+  assert.equal(existsSync(`${install.asar}.canvas-pending`), false);
+  assert.equal(existsSync(`${install.asar}.canvas-pending.json`), false);
+});
+
+test("the pending helper can restore with ASAR integrity enabled", async () => {
+  const install = fakeInstall();
+  const original = readFileSync(install.asar);
+  assert.equal(applyPatch(install, "0.0.0-test", import.meta.filename, { resign: resigned }), "replaced");
+  parkPending(install, "job-1", "restore");
+  writeFuseFixture(install, 0x31);
+  await runPendingSwap(install.dir, "job-1");
+  assert.deepEqual(readFileSync(install.asar), original);
 });
 
 test("a ZCode update in the meantime cancels the pending swap instead of clobbering it", async () => {
