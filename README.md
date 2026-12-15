@@ -201,7 +201,7 @@ npm install && npm run build && npm link
 
 <img src="docs/images/splash-endfield.webp" alt="终末地主题的启动画面：墨黑底上的 END FIELD 字标" width="100%">
 
-<p align="center"><sub>主题也能换掉启动画面。样式在首帧之前注入，不会先闪一下官方画面。终末地 · 谷地黄用的是进度条启动板：左侧一条谷地黄进度条填满后横扫淡出。<br>上面两张终末地 · 谷地黄的截图是它换成工业风之前的样子，新外观的截图要等 Windows / macOS 沙箱里重拍。</sub></p>
+<p align="center"><sub>主题也能换掉启动画面。样式在首帧之前注入，不会先闪一下官方画面。终末地 · 谷地黄默认使用字标淡入。也可以在外观中心的「主题细节」里选择「进度条」，左侧的谷地黄进度条填满后会横扫淡出。<br>上面两张终末地 · 谷地黄的截图是它换成工业风之前的样子，新外观的截图要等 Windows / macOS 沙箱里重拍。</sub></p>
 
 <details>
 <summary>全部内置主题</summary>
@@ -210,7 +210,7 @@ npm install && npm run build && npm link
 
 | id | 名称 | 说明 |
 |---|---|---|
-| `endfield` | 终末地工业 · 谷地黄 | 改编自 [dsh-theme-endfield-industries](https://github.com/Cyfarwydd/dsh-theme-endfield-industries)（源自 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)）。三档暗色，工业底纹、按钮材质与动效、水印、品牌标；美术素材不属于 MIT，见 [NOTICE.md](NOTICE.md) |
+| `endfield` | 终末地工业 · 谷地黄 | 改编自 [dsh-theme-endfield-industries](https://github.com/Cyfarw9dd/dsh-theme-endfield-industries)（源自 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)）。三档暗色，工业底纹、按钮材质与动效、水印、品牌标；美术素材不属于 MIT，见 [NOTICE.md](NOTICE.md) |
 | `endfield-wuling` | 终末地 · 武陵青 | 同一设计的青色版本，保留等高线地形壁纸，改编自 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield) |
 | `yorha` | 尼尔 · 寄叶 | 仿 NieR:Automata 系统设置界面，带寄叶徽标水印和游戏开机画面；非官方同人作品，徽标不属于 MIT，见 [NOTICE.md](NOTICE.md) |
 | `sakura` | 樱 | 樱粉渐变，粉色强调 |
@@ -481,7 +481,7 @@ npm run build
 [zcode-miku-theme](https://github.com/foambai/zcode-miku-theme)、
 [dream-work-theme](https://github.com/xxxhh336/dream-work-theme)。
 
-`endfield` 两套主题改编自 DSH 主题 [dsh-theme-endfield-industries](https://github.com/Cyfarwydd/dsh-theme-endfield-industries) 及其上游 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)（MIT）。终末地 · 谷地黄里的官方纹理和字标不属于 MIT，详见 [NOTICE.md](NOTICE.md)。
+`endfield` 两套主题改编自 DSH 主题 [dsh-theme-endfield-industries](https://github.com/Cyfarw9dd/dsh-theme-endfield-industries) 及其上游 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)（MIT）。终末地 · 谷地黄里的官方纹理和字标不属于 MIT，详见 [NOTICE.md](NOTICE.md)。
 
 桌宠的形象、气泡、台词和音效来自 [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget) 及其上游 [DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)（MIT），详见 [NOTICE.md](NOTICE.md)。
 

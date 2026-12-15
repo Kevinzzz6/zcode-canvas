@@ -66,7 +66,7 @@ the next section.
 
 The `endfield` theme ("终末地工业 · 谷地黄") replaces the earlier contour-wallpaper version of it
 with the industries look of
-[dsh-theme-endfield-industries](https://github.com/Cyfarwydd/dsh-theme-endfield-industries), itself
+[dsh-theme-endfield-industries](https://github.com/Cyfarw9dd/dsh-theme-endfield-industries), itself
 derived from dsh-theme-endfield: its palette and the two alternative dark tiers, the micro-round
 corner scale, and the re-implementation of its textures, watermark, brand mark, button material and
 button motion as Canvas's `decor` fields. `assets/endfield/` holds the plugin's artwork that
