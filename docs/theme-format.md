@@ -53,6 +53,9 @@ my-theme/
 | `wallpaper` | 对象或 `null` | 壁纸，可以按模式细化 |
 | `glass` | 对象 | 窗口材质与界面半透明 |
 | `startup` | 对象 | 启动画面 |
+| `darkTiers` | 对象 | 暗色档位：几套可选的暗色 `colors` 覆盖 |
+| `darkTier` | 字符串 | 主题默认启用哪一档暗色 |
+| `decor` | 对象或 `null` | 纹理、水印、品牌标、按钮材质与动效、选区与光标 |
 
 ## 完整示例
 
@@ -129,12 +132,58 @@ my-theme/
     "background": null,         // 启动画面背景，颜色或渐变
     "logo": "logo.png",         // 替换中间的 ZCode logo
     "logoSize": 96,             // px
-    "animation": "pop"          // pop（官方）| fade | none
+    "animation": "pop"          // pop（官方）| fade | none | rail
+  },
+
+  // 暗色档位：主题声明的几套暗色配色，外观中心里是一个下拉框。
+  // 每档只写要改的 token，其余沿用 colors.dark。名字可以用中文。
+  "darkTiers": {
+    "舒适": {},
+    "微暖工业灰": { "background": "#161615", "card": "#1b1b1a" }
+  },
+  "darkTier": "舒适",          // 不写表示默认就是 colors.dark 本身
+
+  // 装饰：画在 ZCode 界面上的纹理和标记。每一项都可以省略。
+  "decor": {
+    "texture": {               // 底纹
+      "level": "full",         // full（全部）| light（只有网格和斜纹）
+      "grid": "grid.svg",      // 细网格，用它的不透明度当遮罩
+      "hatch": true,           // 主区域底部的一道 45° 斜纹
+      "wave": { "dark": "wave-dark.png", "light": "wave.png" },   // 侧下角的波纹
+      "band": { "light": "band.png" },                            // 亮色独有的胶带波纹
+      "glow": "#fff500",        // 顶部的柔光，颜色或 false
+      "sidebar": false          // 侧栏也铺网格
+    },
+    "watermark": {             // 对话区底部的字标水印
+      "enabled": false,
+      "wordmark": "wordmark.svg",          // ENDFIELD / INDUSTRIES 字标，62% 处留缺口
+      "emblems": { "英文": "emblem-en.svg", "中文": "emblem-zh.svg" },
+      "emblem": "英文",         // 缺口里放哪一个；外观中心里可换
+      "style": "hatch"          // hatch = 极细斜纹画字标（默认 solid，实心）
+    },
+    "mark": {                   // 新任务页问候语上方的品牌标
+      "image": "mark.svg",
+      "darkOpacity": 0.8
+    },
+    "buttons": {
+      "texture": { "dark": "button.svg", "light": "button-inverted.svg" },  // 实心主按钮的材质
+      "motion": true            // 按下变暗、提问卡片按钮的箭头滑入、会话行悬停的角标
+    },
+    "selection": { "background": { "dark": "#6a6a6a", "light": "#d9d9d9" }, "foreground": { "dark": "#ffffff", "light": "#101110" } },
+    "caret": { "dark": "#d9d9d9", "light": "#666666" },
+    "cardLine": {              // “N 个文件已更改”卡片底边的一条彩带，两段以上颜色
+      "colors": ["#ff00f0", "#fffa00", "#00ffa2"],
+      "widths": [1, 1, 4]       // 可选，每种颜色一段的宽度比例；不写则等宽
+    },
+    "corners": { "control": 4, "card": 8 }   // 输入框与消息气泡 / 分享卡的圆角（px，0~24），
+                                              // 代替 ZCode 写死的大圆角
   }
 }
 ```
 
 实际的 `theme.json` 是标准 JSON，不能写注释。只有一种壁纸时直接写 `"wallpaper": { "image": "wallpaper.jpg" }` 即可。
+
+写成一个字符串的图片或颜色对两种模式都生效，写成 `{ "dark": ..., "light": ... }` 则只给写到的模式用（`decor` 里到处都是这种写法，下文称“按模式”）。
 
 ## 合并规则
 
@@ -145,6 +194,8 @@ my-theme/
 - `wallpaper` 和 `vars` 都遵循同一条"按模式细化"规则：顶层字段对两种模式生效，`dark` / `light` 里的字段只对该模式生效，并覆盖顶层；某个模式写 `null` 表示只在该模式下去掉。
 - 主题 `accent` 和主题 `colors` 同时出现时，`colors` 里显式写的 token 优先，`accent` 只补空缺。用户 `config.accent` 会覆盖主题提供的 `primary`、`brand`、`ring` 和 `primary-foreground`（包括主题 `colors` 中的显式值）；用户 `config.colors` 中显式写的 token 仍优先。
 - `palette` 生成的 token 放在它所在的那一层：用户配置里的 `palette` 会覆盖主题 `colors` 里的同名 token（即“给主题换一套配色”），主题自己的 `colors` 则在主题 `palette` 之上细化。`palette` 生成的主色同样会被用户 `config.accent` 覆盖。用户配置写 `"palette": null` 会去掉主题的智能配色。
+- `darkTiers` 只是主题声明“有哪几档”，不参与合并；用户配置里的 `darkTier` 选其中一档，档位里的 token 盖在主题 `colors.dark` 上面，用户 `colors` 里的同名 token 仍然优先。写了主题没有声明的档位时忽略并警告。
+- `decor` 按小节、按字段合并：只设 `decor.watermark.enabled` 不会影响主题的水印图片。某一小节写 `null` 表示去掉主题的这一项（如 `"mark": null`），`"decor": null` 去掉全部装饰。按模式的图片或颜色同理：只写 `dark` 只覆盖暗色模式。
 - `glass.regions` 按区域、按字段合并：用户只设 `regions.main.blur` 不会影响主题的 `regions.main.opacity`。
 
 外观中心拖动控件时，主进程只读校验请求并生成完整 CSS，当前窗口即时替换预览样式；预览不会写配置或广播，较早返回的预览会忽略。松手后才原子保存并同步其他主窗口。
@@ -155,6 +206,7 @@ my-theme/
 
 - 用到的图片复制进主题目录，按内容哈希命名（如 `wallpaper-1a2b3c4d5e6f.png`），主题不再引用目录外的文件。引用的文件不存在时保存失败，不留下半个主题。
 - 两条只在跨层时成立的规则会写成显式值：个人强调色覆盖了主题主色时，`primary` / `brand` / `ring` / `primary-foreground` 写进 `colors`；个人智能配色替换了主题颜色时，主题 `colors` 中被替换的 token 不再保留。
+- 正在用的暗色档位写进 `colors.dark`，保存后的主题以它为暗色默认，其余档位原样保留；`decor` 里的图片同样复制进主题目录，按小节命名（如 `texture-grid-1a2b3c4d5e6f.svg`）。
 - 智能配色保存为 `palette`，不展开成几十个颜色；分区玻璃中跟随整体的区域保存后仍然跟随整体。
 - 另存为时沿用原主题的 `license`、`source` 和 `modes`（图片的授权随图片走）；id 由名称生成，非拉丁字母的名称使用 `custom`、`custom-2`……
 - 写回已有用户主题时保留名称、作者、版本等信息，旧文件留作 `theme.json.bak`。目录里不再引用的旧图片不会自动删除。
@@ -259,7 +311,7 @@ ZCode 在首帧之后才给页面加上亮色 / 暗色的 class，启动画面�
 - `wallpaper.position`：方位词、长度、百分比和 `calc()`；
 - `vars` 的值最宽松：还允许引号（字体栈）和 `var()` 引用，但函数白名单相同。
 
-所有值都不能包含 `;` `{` `}` `<` `>` `@`、反斜杠、引号（`vars` 除外）或控制字符，函数名用小写；函数调用只允许白名单里的名字。因此 `ur\6c(...)`、`image-set(...)` 这类绕过写法和 `url()` 一样会被拒绝。不合规的项被忽略，并在 `~/.zcode-canvas/runtime.log` 里记录警告。`colors` 的键只接受颜色 token 名。图片只能通过 `wallpaper.image`（含 `wallpaper.dark.image` / `wallpaper.light.image`）和 `startup.logo` 引用本地文件，主题无法加载远程资源。Canvas 不接受任意 CSS；需要新的界面能力时，会以白名单字段的形式加入格式。
+所有值都不能包含 `;` `{` `}` `<` `>` `@`、反斜杠、引号（`vars` 除外）或控制字符，函数名用小写；函数调用只允许白名单里的名字。因此 `ur\6c(...)`、`image-set(...)` 这类绕过写法和 `url()` 一样会被拒绝。不合规的项被忽略，并在 `~/.zcode-canvas/runtime.log` 里记录警告。`colors` 的键只接受颜色 token 名。图片只能通过 `wallpaper.image`（含 `wallpaper.dark.image` / `wallpaper.light.image`）、`startup.logo` 和 `decor` 的图片字段引用扩展名为 `.png` `.jpg` `.jpeg` `.webp` `.gif` `.svg` `.avif` 的本地文件，主题无法加载远程资源。Canvas 不接受任意 CSS；需要新的界面能力时，会以白名单字段的形式加入格式。
 
 `zcode-canvas use` 和 `themes` 还会按同一份 schema 对 `theme.json` 做完整结构校验（嵌套字段的类型、枚举、未知键），不合格的主题无法启用；运行时则保持宽容，只记录警告，保证 ZCode 总能启动。
 
@@ -271,3 +323,32 @@ zcode-canvas css      # 打印当前生成的 CSS
 ```
 
 运行日志在 `~/.zcode-canvas/runtime.log`。
+
+装饰相关的命令：
+
+```sh
+zcode-canvas set darkTier 微暖工业灰          # 切换暗色档位
+zcode-canvas set decor.texture light          # full | light | off
+zcode-canvas set decor.watermark on           # on | off
+zcode-canvas set decor.watermark.emblem 中文
+zcode-canvas set decor.watermark.style hatch  # solid | hatch
+zcode-canvas set decor.mark off               # on | off
+zcode-canvas set decor.buttons.texture off    # on | off
+zcode-canvas set decor.buttons.motion true    # true | false
+zcode-canvas set decor.cardLine off           # on | off，文件卡片底边的彩条
+zcode-canvas set decor.corners off            # on | off，输入框的小倒角
+zcode-canvas unset decor                      # 去掉全部个人覆盖，回到主题的装饰
+```
+
+## 装饰
+
+`decor` 让主题在配色和壁纸之外再加一层“材质”。每一项都是可选的，规则如下：
+
+- **挂在哪儿**：底纹画在整个对话区上，开了 `texture.sidebar` 时侧栏也有网格和斜纹带；水印只在已有对话的页面上（新任务页不画），品牌标画在新任务页的问候语上方，按钮材质只给实心主按钮，动效给主按钮、提问 / 批准卡片的按钮和会话行。菜单、对话框、通知不受影响。
+- **遮罩用的图片**（`grid`、`wordmark`、`emblems`、按钮材质）用的是图片的不透明度，所以SVG / PNG 里要用透明度画深浅，不能用“白色画在黑底上”。
+- **圆角**：`corners` 只管 ZCode 写死圆角的那几样（输入框、你的消息气泡、分享卡片），其余圆角仍走 `radius` 和 `vars` 里的 `--radius-*`。
+- **品牌标与 ZCode 标志**：主题带 `mark` 时，新任务页上 ZCode 自己的那个大标志会隐藏，免得两个叠在一起。
+- **墨色**：底纹和水印用正文颜色的一个淡度，不跟随强调色，这样换配色、换暗色档位后依然只是隐约可见。
+- **系统设置**：开启「减少透明度」或「提高对比度」时纹理、水印和按钮材质不画；开启「减少动画」时动效和进度条启动板不播。
+
+`startup.animation` 的 `rail` 是一个进度条启动板：左侧一条竖向进度条从上往下填满，旁边显示百分比，随后一道强调色横扫、淡出。它由 Canvas 自己画（ZCode 的启动画面约 1 秒后就会被撤下，做不了这么长的动画），颜色取暗色模式的 `primary`（没有则取 `accent`），背景和 logo 取 `startup.background` 与 `startup.logo`。它不拦截点击，约 3.5 秒内必定结束，每个窗口只播一次。
