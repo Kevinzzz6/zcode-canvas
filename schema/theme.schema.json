@@ -121,11 +121,145 @@
         "background": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/imageValue" }], "description": "Color or gradient." },
         "logo": { "oneOf": [{ "type": "null" }, { "type": "string" }], "description": "Image replacing the ZCode logo tile." },
         "logoSize": { "type": "number", "minimum": 16, "maximum": 512 },
-        "animation": { "enum": ["pop", "fade", "none"] }
+        "animation": { "enum": ["pop", "fade", "none", "rail"] }
       }
+    },
+    "decor": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/decor" }],
+      "description": "Texture, watermark, brand mark, button material and motion, selection and caret. null removes them all."
+    },
+    "darkTiers": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/darkTiers" }],
+      "description": "Named alternatives to the theme's dark colors, by display name; darkTier picks one."
+    },
+    "darkTier": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/name" }],
+      "description": "The dark tier in use. null goes back to what the theme chose."
     }
   },
   "$defs": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24,
+      "description": "A short label shown as-is in the appearance panel.",
+      "not": { "pattern": "[\u0000-\u001f\u007f]" }
+    },
+    "fileValue": {
+      "type": "string",
+      "minLength": 1,
+      "description": "An image file, relative to the theme folder: png / jpg / webp / avif / gif / svg.",
+      "pattern": "^[^;{}<>@`\\\\\\u0000-\\u001f\\u007f]*\\.(?:png|jpe?g|webp|avif|gif|svg)$"
+    },
+    "fileRef": {
+      "description": "A file, or one per mode; null under a mode paints nothing there.",
+      "oneOf": [
+        { "$ref": "#/$defs/fileValue" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "dark": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileValue" }] }, "light": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileValue" }] } }
+        }
+      ]
+    },
+    "colorRef": {
+      "description": "A color, or one per mode; null under a mode leaves ZCode's own there.",
+      "oneOf": [
+        { "$ref": "#/$defs/colorValue" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "dark": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/colorValue" }] }, "light": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/colorValue" }] } }
+        }
+      ]
+    },
+    "texture": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": { "enum": ["light", "full"], "description": "light = grid and hatching; full adds the waves, the wave band and the top glow." },
+        "grid": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileRef" }], "description": "SVG whose strokes are the shape; it is tiled over the upper half of the main pane." },
+        "hatch": { "type": "boolean", "description": "45° hatching along the bottom of the main pane. Default true." },
+        "wave": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileRef" }], "description": "Pinned to the top-right corner of the main pane." },
+        "band": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileRef" }], "description": "Across the lower middle of the main pane." },
+        "glow": { "oneOf": [{ "type": "boolean" }, { "$ref": "#/$defs/colorRef" }], "description": "Top glow; true and the default take the brand color, false turns it off." },
+        "sidebar": { "type": "boolean", "description": "Grid and hatching on the sidebar too. Default false." }
+      }
+    },
+    "watermark": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "description": "false = shipped switched off; the appearance panel can switch it on. Default true." },
+        "wordmark": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileRef" }], "description": "A tile with a clear gap whose center is at 62%, repeated across the main pane." },
+        "emblems": { "type": "object", "additionalProperties": { "$ref": "#/$defs/fileRef" }, "propertyNames": { "$ref": "#/$defs/name" }, "description": "Emblem masks by display name." },
+        "emblem": { "$ref": "#/$defs/name", "description": "The emblem to show; the first when omitted." },
+        "style": { "enum": ["solid", "hatch"], "description": "hatch = 45° lines through the letters. Default solid." }
+      }
+    },
+    "mark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image"],
+      "properties": {
+        "image": { "$ref": "#/$defs/fileRef" },
+        "darkOpacity": { "type": "number", "minimum": 0, "maximum": 1, "description": "How strongly it shows in dark mode. Default 1." }
+      }
+    },
+    "buttons": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "texture": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileRef" }], "description": "Painted on the solid primary buttons, flush with their right edge." },
+        "motion": { "type": "boolean", "description": "Dim on press, an arrow sliding into approval buttons, corner brackets on conversation rows." }
+      }
+    },
+    "decor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "texture": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/texture" }] },
+        "watermark": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/watermark" }] },
+        "mark": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/mark" }] },
+        "buttons": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/buttons" }] },
+        "selection": {
+          "oneOf": [{ "type": "null" }, {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "background": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/colorRef" }] }, "foreground": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/colorRef" }] } }
+          }],
+          "description": "Text selection: the fill and the text on it."
+        },
+        "caret": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/colorRef" }] },
+        "cardLine": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cardLine" }] },
+        "corners": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/corners" }] }
+      }
+    },
+    "cardLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["colors"],
+      "properties": {
+        "colors": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/colorValue" } },
+        "widths": { "type": "array", "minItems": 2, "items": { "type": "number", "exclusiveMinimum": 0 }, "description": "How wide each band is, one positive number per color. Equal when omitted." }
+      },
+      "description": "Color bands along the bottom edge of the changed-files card, in equal widths."
+    },
+    "corners": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "control": { "type": "number", "minimum": 0, "maximum": 24, "description": "px, for the composer and the user's message bubbles." },
+        "card": { "type": "number", "minimum": 0, "maximum": 24, "description": "px, for the share cards." }
+      },
+      "description": "Micro-round corners in place of the large ones ZCode hard-codes."
+    },
+    "darkTiers": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": { "$ref": "#/$defs/colorTokens" },
+      "description": "Dark tier name to the tokens it repaints, over colors.dark."
+    },
     "mode": { "enum": ["dark", "light"] },
     "hexColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
     "glassRegion": {

@@ -4,15 +4,18 @@ import { isAbsolute, join, resolve } from "node:path";
 import { GLASS_REGIONS, regionAlphas, type GlassRegion, type GlassRegionSpec, type ResolvedRegion } from "./glass.ts";
 import { filteredBackdrop, generatePalette, isPaletteColor, PALETTE_VARIANTS, type PaletteBackdrop, type PaletteReadability, type PaletteSpec, type PaletteVariant } from "./palette.ts";
 import type { PetSpec } from "./pet.ts";
+import { isSafeCssValue, COLOR_TOKEN } from "./css.ts";
+import { asDecor, mergeDecor, resolveDecor, withResolvedDecorFiles, type DecorSpec, type ResolvedDecor } from "./decor.ts";
 
 export type Mode = "dark" | "light";
 export type Material = "acrylic" | "mica" | "tabbed" | "none";
 export type WallpaperFit = "cover" | "contain" | "fill" | "tile" | "center";
-export type StartupAnimation = "pop" | "fade" | "none";
+/** rail: a progress rail filling the left edge top to bottom, then sweeping across the screen. */
+export type StartupAnimation = "pop" | "fade" | "none" | "rail";
 
 export const MATERIALS: readonly Material[] = ["acrylic", "mica", "tabbed", "none"];
 export const WALLPAPER_FITS: readonly WallpaperFit[] = ["cover", "contain", "fill", "tile", "center"];
-export const STARTUP_ANIMATIONS: readonly StartupAnimation[] = ["pop", "fade", "none"];
+export const STARTUP_ANIMATIONS: readonly StartupAnimation[] = ["pop", "fade", "none", "rail"];
 
 export interface WallpaperSpec {
   /** Image file (png/jpg/webp/avif/gif/svg). Relative paths resolve against the theme or canvas home. */
@@ -105,7 +108,16 @@ export interface LookSpec {
   wallpaper?: WallpaperLayer | null;
   glass?: GlassSpec;
   startup?: StartupSpec;
+  /** Decorations pinned to ZCode's own layout: texture, watermark, brand mark, button material and motion. */
+  decor?: DecorSpec | null;
+  /** Named alternative dark-mode colors of a theme (token → color, over colors.dark), by display name. */
+  darkTiers?: DarkTiers | null;
+  /** The dark tier in use, by name; null goes back to the theme's own. */
+  darkTier?: string | null;
 }
+
+/** A dark tier: the tokens it repaints in dark mode, over the theme's dark colors. */
+export type DarkTiers = { [name: string]: Record<string, string> };
 
 export interface ThemeManifest extends LookSpec {
   $schema?: string;
@@ -162,6 +174,10 @@ export interface ResolvedLook {
   wallpaper: Record<Mode, ResolvedWallpaper | null>;
   glass: ResolvedGlass;
   startup: ResolvedStartup;
+  decor: ResolvedDecor;
+  /** The theme's dark tiers by name, and the one in use (its tokens are already in colors.dark). */
+  darkTiers: string[];
+  darkTier: string | null;
   /** The palette in effect, and how readable its body text is over the wallpaper per mode. */
   palette: { seed: string; variant: PaletteVariant; readability: Record<Mode, PaletteReadability | null> } | null;
 }
@@ -269,7 +285,13 @@ function withResolvedFiles(spec: LookSpec, base: string): LookSpec {
     }
     out.wallpaper = layer;
   }
-  if (spec.startup) out.startup = { ...spec.startup, logo: resolveFile(base, spec.startup.logo) };
+  if (spec.startup) {
+    out.startup = { ...spec.startup };
+    // Only a logo this layer names is resolved: a config that sets one startup field must not
+    // replace the theme's logo with undefined.
+    if (typeof spec.startup.logo === "string") out.startup.logo = resolveFile(base, spec.startup.logo);
+  }
+  if (spec.decor) out.decor = withResolvedDecorFiles(spec.decor, (file) => resolveFile(base, file) ?? file);
   return out;
 }
 
@@ -348,7 +370,7 @@ function resolveGlass(glass: GlassSpec): ResolvedGlass {
 }
 
 /** The look fields of a theme manifest or config, i.e. everything a theme can be saved with. */
-export const LOOK_KEYS = ["colors", "accent", "radius", "palette", "vars", "wallpaper", "glass", "startup"] as const;
+export const LOOK_KEYS = ["colors", "accent", "radius", "palette", "vars", "wallpaper", "glass", "startup", "decor", "darkTier", "darkTiers"] as const;
 
 /** Theme and config as layers, bottom first, with file references made absolute. */
 export function lookLayers(config: CanvasConfig, theme: ThemeEntry | null, home: string): LookSpec[] {
@@ -366,6 +388,10 @@ export interface MergedLook {
   wallpaper: Record<Mode, WallpaperSpec | null>;
   glass: GlassSpec;
   startup: StartupSpec;
+  decor: DecorSpec | undefined;
+  darkTiers: DarkTiers;
+  /** The topmost dark tier; null where nobody chose one. */
+  darkTier: string | null;
   /** The topmost palette and the layer it sits in: it replaces the color tokens of the layers below. */
   palette: { spec: PaletteSpec; layer: number } | null;
 }
@@ -377,6 +403,9 @@ export function mergeLayers(layers: LookSpec[]): MergedLook {
   let radius: number | null = null;
   let glass: GlassSpec = {};
   let startup: StartupSpec = {};
+  let decor: DecorSpec | undefined;
+  let darkTiers: DarkTiers = {};
+  let darkTier: string | null = null;
   let palette: { spec: PaletteSpec; layer: number } | null = null;
 
   layers.forEach((layer, index) => {
@@ -404,8 +433,13 @@ export function mergeLayers(layers: LookSpec[]): MergedLook {
     }
     if (layer.glass) glass = mergeGlass(glass, layer.glass);
     if (layer.startup) startup = { ...startup, ...layer.startup };
+    decor = mergeDecor(decor, asDecor(layer.decor));
+    if (layer.darkTiers === null) darkTiers = {};
+    else if (layer.darkTiers && typeof layer.darkTiers === "object") darkTiers = { ...darkTiers, ...layer.darkTiers };
+    if (layer.darkTier === null) darkTier = null;
+    else if (typeof layer.darkTier === "string" && layer.darkTier) darkTier = layer.darkTier;
   });
-  return { accent, radius, vars, wallpaper, glass, startup, palette };
+  return { accent, radius, vars, wallpaper, glass, startup, decor, darkTiers, darkTier, palette };
 }
 
 /**
@@ -414,7 +448,7 @@ export function mergeLayers(layers: LookSpec[]): MergedLook {
  */
 export function resolveLook(config: CanvasConfig, theme: ThemeEntry | null, home: string): ResolvedLook {
   const layers = lookLayers(config, theme, home);
-  const { accent, radius, vars, wallpaper, glass, startup, palette } = mergeLayers(layers);
+  const { accent, radius, vars, wallpaper, glass, startup, decor, darkTiers, darkTier, palette } = mergeLayers(layers);
   const colors: Record<Mode, Record<string, string>> = { dark: {}, light: {} };
 
   const resolvedGlass = resolveGlass(glass);
@@ -457,6 +491,17 @@ export function resolveLook(config: CanvasConfig, theme: ThemeEntry | null, home
     }
   }
 
+  // The dark tier in use repaints the dark tokens it names, over everything else.
+  const tier = darkTier === null ? undefined : darkTiers[darkTier];
+  if (tier && typeof tier === "object") {
+    for (const [key, value] of Object.entries(tier)) {
+      if (COLOR_TOKEN.test(key) && typeof value === "string" && isSafeCssValue(value, "color")) colors.dark[key] = value;
+    }
+  }
+  // A tier nobody offers falls back to the theme's own dark colors, silently: it is a name.
+  const tierNames = Object.keys(darkTiers).filter((name) => !!darkTiers[name] && typeof darkTiers[name] === "object");
+  const decorResolved = resolveDecor(decor, (value) => isSafeCssValue(value, "color"));
+
   return {
     colors,
     accent,
@@ -470,6 +515,9 @@ export function resolveLook(config: CanvasConfig, theme: ThemeEntry | null, home
       logoSize: clamp(startup.logoSize, 16, 512, 96),
       animation: oneOf(startup.animation, STARTUP_ANIMATIONS, "pop"),
     },
+    decor: decorResolved,
+    darkTiers: tierNames,
+    darkTier: tier ? darkTier! : null,
     palette: generated && active
       ? {
           seed: active.spec.seed.toLowerCase(),
