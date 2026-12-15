@@ -1,8 +1,11 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BLUR_REGIONS, BLURRED_SURFACES, regionAlphas, type GlassRegion } from "./glass.ts";
 import type { Mode, ResolvedLook, ResolvedWallpaper } from "./look.ts";
 import { linearLuminance, oklabToLinear, toLinear } from "./palette.ts";
+import type { PerMode, ResolvedDecor } from "./decor.ts";
+import type { RailAppearance } from "./protocol.ts";
 
 // The contract with ZCode, taken from its source (packages/ui/src/styles.css,
 // packages/ui/src/DesktopWindowFrame.tsx, packages/desktop/src/renderer/index.html):
@@ -43,7 +46,7 @@ const SURFACES: ReadonlyArray<readonly [token: string, region: GlassRegion]> = [
 ];
 
 /** Color token names: "sidebar" or "--color-sidebar". Mirrors colorTokens in theme.schema.json. */
-const COLOR_TOKEN = /^(--color-)?[a-z0-9][a-z0-9-]*$/;
+export const COLOR_TOKEN = /^(--color-)?[a-z0-9][a-z0-9-]*$/;
 
 /** The coding-plan purchase page: the only full-screen surface ZCode overlays from inside #root
  *  instead of portaling to <body>. Left alone it would inherit the glass tokens and show the
@@ -91,7 +94,7 @@ const VALUE_FUNCTIONS: Record<CssValueKind, ReadonlySet<string>> = {
  * suite asserts the two agree.
  */
 export function isSafeCssValue(value: string, kind: CssValueKind): boolean {
-  if (/[\u0000-\u001f\u007f;{}<>@`\\]/.test(value)) return false;
+  if (typeof value !== "string" || /[\u0000-\u001f\u007f;{}<>@`\\]/.test(value)) return false;
   if (kind !== "vars" && /["']/.test(value)) return false;
   const functions = VALUE_FUNCTIONS[kind];
   for (const call of value.matchAll(/([A-Za-z][\w-]*)?\(/g)) {
@@ -104,7 +107,7 @@ export function tokenProperty(key: string): string {
   return key.startsWith("--") ? key : `--color-${key}`;
 }
 
-function cssUrl(file: string): string {
+function fileUrl(file: string): string {
   let url = pathToFileURL(file).href;
   try {
     // Cache-bust so replacing the file on disk shows up on hot reload.
@@ -112,7 +115,35 @@ function cssUrl(file: string): string {
   } catch {
     // Missing file: keep the URL; the renderer just shows no image.
   }
-  return `url("${url.replace(/"/g, "%22")}")`;
+  return url;
+}
+
+function cssUrl(file: string): string {
+  return `url("${fileUrl(file).replace(/"/g, "%22")}")`;
+}
+
+const MIME: Record<string, string> = {
+  ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif",
+};
+
+/** Largest mask inlined; anything bigger is referenced by file instead. */
+const INLINE_LIMIT = 1024 * 1024;
+
+/**
+ * A mask image as a data URL. Chromium does not paint a mask-image it has to fetch over file://,
+ * while the same file as a background-image is fine, so the small vectors a theme uses for shapes
+ * travel inside the sheet. A file that cannot be read or is too large falls back to its URL.
+ */
+function cssMaskUrl(file: string): string {
+  const mime = MIME[extname(file).toLowerCase()];
+  if (mime) {
+    try {
+      if (statSync(file).size <= INLINE_LIMIT) return `url("data:${mime};base64,${readFileSync(file).toString("base64")}")`;
+    } catch {
+      // Missing or unreadable: keep the URL; the layer simply paints nothing.
+    }
+  }
+  return cssUrl(file);
 }
 
 /** Percent, rounded to one decimal as the sheet writes it. */
@@ -264,6 +295,7 @@ function unlessReducedMotion(rule: string): string {
 export interface CssResult {
   css: string;
   warnings: string[];
+  rail?: RailAppearance;
 }
 
 /** Wallpaper layers under `root` (`html` for both modes, or one mode's selector); `mode` null = both. */
@@ -319,8 +351,246 @@ function wallpaperRules(
   return rules;
 }
 
+// ---- decor ---------------------------------------------------------------------------------------
+// Where ZCode puts the parts a theme's decor attaches to, read from its 4.2.0 build (docs/design.md
+// section 3): the conversation frame (position: relative, paints bg-background) and the main element
+// inside it; the sidebar panel; the greeting of the new-task page; the question / approval card;
+// the conversation rows of the sidebar; the solid primary buttons, all of class bg-brand.
+const FRAME = 'section[data-workspace-conversation-frame]';
+// The conversation view. It is a grandchild of the frame (ZCode 4.2.0 wraps it in a `div.min-h-0.flex-1`), so
+// this is a descendant selector: as a child selector it matched nothing, and the watermark never showed.
+const PANE = `${FRAME} main.relative`;
+const SIDEBAR = "[data-workspace-sidebar-panel]";
+const GREETING = '[data-testid="chat-empty"] [data-v4-draft-greeting]';
+const ASK_CARD = "[data-elicitation-dialog-card]";
+const ROW = "[data-task-item-key]";
+const PRIMARY = "button.bg-brand";
+/** The changed-files card of a turn: a bordered card whose first child is its expand button's row. */
+const FILES_CARD = ".rounded-xl.border.border-border.bg-card.shadow-none:has(> div > button[aria-label])";
+/** ZCode's own logo behind the greeting of the new-task page, which a theme's brand mark replaces. */
+const ZCODE_LOGO = '[data-testid="chat-empty"] [aria-hidden="true"]:has(> svg, > [data-v4-draft-logo])';
+/** What ZCode rounds without going through the radius variables: the composer, the user's bubbles, the share cards. */
+// One selector each, all put under `#root` by `inRoot`: `#root a, b` would raise only `a`.
+const ROUND_CONTROL = ["[data-composer-layout]", "[data-v4-user-input-bubble]", ".highspeed-composer-surface"];
+const ROUND_CARD = [".highspeed-share-dialog__card", ".highspeed-sidebar-share-card"];
+const HATCH =
+  "repeating-linear-gradient(-45deg, transparent 0 13.9512529279%, var(--zc-tex-hatch) 13.9512529279% 36.0487470721%, transparent 36.0487470721% 50%, transparent 50% 63.9512529279%, var(--zc-tex-hatch) 63.9512529279% 86.0487470721%, transparent 86.0487470721%)";
+const OVERLAY_BASE = ["content: \" \"", "position: absolute", "z-index: -1", "pointer-events: none"];
+const mask = (value: string) => [`-webkit-mask-image: ${value}`, `mask-image: ${value}`];
+
+const paints = (ref: PerMode<string | null> | null | undefined) => !!ref && (ref.dark !== null || ref.light !== null);
+/** Each selector with `#root` in front, so each keeps the weight that out ranks ZCode's own rules. */
+const inRoot = (selectors: readonly string[]) => selectors.map((selector) => `#root ${selector}`).join(", ");
+
+/** A rule for a layer whose file differs by mode: one rule when both modes share it, else one per mode. */
+function perMode(
+  ref: PerMode<string | null> | null | undefined,
+  selector: string,
+  declarations: (file: string) => string[],
+): string {
+  if (!ref) return "";
+  const one = (mode: Mode) => (ref[mode] === null ? "" : block(`${MODE_SELECTOR[mode]} ${selector}`, declarations(ref[mode]!)));
+  if (ref.dark === ref.light) return ref.dark === null ? "" : block(selector, declarations(ref.dark));
+  return `${one("dark")}\n\n${one("light")}`.trim();
+}
+
+function textureRules(decor: ResolvedDecor): string[] {
+  const { texture } = decor;
+  if (!texture) return [];
+  const { grid, hatch, wave, band, glow } = texture;
+  const rules: string[] = [];
+  const hosts: string[] = [FRAME];
+  if (texture.sidebar) hosts.push(SIDEBAR);
+  for (const host of hosts) {
+    if (paints(grid)) {
+      rules.push(perMode(grid, `#root ${host}::before`, (file) => [
+        ...OVERLAY_BASE, "inset: 0",
+        `background-image: linear-gradient(180deg, var(--zc-tex-grid) 0, var(--zc-tex-grid) 50%, transparent 100%)`,
+        ...mask(cssMaskUrl(file)),
+        "-webkit-mask-size: 12.8125rem 12.8125rem", "mask-size: 12.8125rem 12.8125rem",
+        "-webkit-mask-repeat: repeat", "mask-repeat: repeat",
+      ]));
+    }
+    if (hatch) {
+      // The sidebar's band fades out at both ends so it meets the main pane's row for row.
+      const fade = host === SIDEBAR ? "linear-gradient(180deg, transparent 0, #000 30%, #000 70%, transparent 100%)" : "linear-gradient(0deg, #000 0, #000 50%, transparent 100%)";
+      rules.push(block(`#root ${host}::after`, [
+        ...OVERLAY_BASE, "left: 0", "right: 0", "bottom: 0", "height: min(32.8125rem, 45%)",
+        `background-image: ${HATCH}`, "background-size: .75rem .75rem", ...mask(fade),
+      ]));
+    }
+    // A z-index: -1 pseudo-element must stay above its host's own background, not behind it.
+    if (paints(grid) || hatch) rules.push(block(`#root ${host}`, ["isolation: isolate"]));
+  }
+  if (paints(grid) || hatch) {
+    // Ink at the measured strengths: 5% / 5% on paper, a little more on a dark ground.
+    for (const [mode, alphas] of [["dark", [7, 6]], ["light", [5, 5]]] as const) {
+      rules.push(block(MODE_SELECTOR[mode], [
+        "--zc-tex-grid: color-mix(in srgb, var(--color-foreground) " + alphas[0] + "%, transparent)",
+        "--zc-tex-hatch: color-mix(in srgb, var(--color-foreground) " + alphas[1] + "%, transparent)",
+      ]));
+    }
+  }
+  if (texture.level === "full") {
+    // Background layers of the frame itself, so they sit under everything it holds. The band gets a
+    // cover the height of its hard top edge: on a pane as narrow as this one that edge would read
+    // as a line across the whole pane.
+    const layers = (mode: "dark" | "light") => {
+      const image: string[] = [], size: string[] = [], position: string[] = [];
+      if (wave?.[mode]) { image.push(cssUrl(wave[mode]!)); size.push("39.1875rem 26.3125rem"); position.push("100% 0"); }
+      if (band?.[mode]) {
+        // Two covers the size of the band hide its hard top and left edges: the wave is drawn well
+        // below the image's top, and in a pane as wide as ZCode's the left edge is not cropped away.
+        const paper = "var(--zc-src-background, var(--color-background))";
+        image.push(`linear-gradient(90deg, ${paper} 0, transparent 11rem)`, `linear-gradient(180deg, ${paper} 0, ${paper} 3.5rem, transparent 11.5rem)`, cssUrl(band[mode]!));
+        size.push("59.125rem 13.5rem", "59.125rem 13.5rem", "59.125rem 13.5rem"); position.push("30% 62%", "30% 62%", "30% 62%");
+      }
+      if (glow?.[mode]) {
+        image.push(`radial-gradient(120% 55% at 50% 0%, color-mix(in srgb, ${glow[mode]!} ${mode === "dark" ? 5 : 8}%, transparent), transparent 70%)`);
+        size.push("100% 100%"); position.push("50% 0");
+      }
+      return image.length ? block(`${MODE_SELECTOR[mode]} #root ${FRAME}`, [
+        `background-image: ${image.join(", ")}`, `background-size: ${size.join(", ")}`,
+        `background-position: ${position.join(", ")}`, `background-repeat: ${image.map(() => "no-repeat").join(", ")}`,
+      ]) : "";
+    };
+    rules.push(layers("dark"), layers("light"));
+  }
+  return rules;
+}
+
+
+function watermarkRules(decor: ResolvedDecor): string[] {
+  const { watermark } = decor;
+  if (!watermark) return [];
+  const { wordmark, emblem } = watermark;
+  if (!watermark.enabled || (!paints(wordmark) && !paints(emblem))) return [];
+  const rules: string[] = [];
+  const base = [...OVERLAY_BASE, "top: 50%"];
+  // The band is about a third of the window high; the emblem is 1.25 bands wide and sits in the gap
+  // the tile leaves at 62%.
+  rules.push(block(`#root ${PANE}`, ["--zc-wm-band: clamp(190px, 21vw, 340px)", "isolation: isolate"]));
+  if (paints(wordmark)) {
+    rules.push(perMode(wordmark, `#root ${PANE}::before`, (file) => [
+      ...base, "left: 0", "right: 0", "height: var(--zc-wm-band)", "transform: translateY(-50%)",
+      ...(watermark.style === "hatch"
+        ? [
+            "background-image: linear-gradient(-45deg, transparent 0 5%, var(--zc-wm-hatch) 0 35%, transparent 0 55%, var(--zc-wm-hatch) 0 85%, transparent 0)",
+            "background-size: calc(var(--zc-wm-band) / 87) calc(var(--zc-wm-band) / 87)", "background-repeat: repeat",
+          ]
+        : ["background-color: var(--zc-wm-wordmark)"]),
+      // Two masks: the tile, and the host's own fade toward its edges.
+      ...mask(`linear-gradient(90deg, transparent 0, #000 14%, #000 90%, transparent 100%), ${cssMaskUrl(file)}`),
+      "-webkit-mask-size: 100% 100%, auto 100%", "mask-size: 100% 100%, auto 100%",
+      "-webkit-mask-repeat: no-repeat, repeat-x", "mask-repeat: no-repeat, repeat-x",
+      "-webkit-mask-position: 0 0, 62% center", "mask-position: 0 0, 62% center",
+      "-webkit-mask-composite: source-in", "mask-composite: intersect",
+    ]));
+  }
+  if (paints(emblem)) {
+    rules.push(perMode(emblem, `#root ${PANE}::after`, (file) => [
+      ...OVERLAY_BASE, "left: 62%", "top: 50%", "width: calc(var(--zc-wm-band) * 1.25)", "aspect-ratio: 1 / 1",
+      "transform: translate(-50%, -50%)", "background-color: var(--zc-wm-emblem)",
+      ...mask(cssMaskUrl(file)), "-webkit-mask-size: contain", "mask-size: contain",
+      "-webkit-mask-repeat: no-repeat", "mask-repeat: no-repeat", "-webkit-mask-position: center", "mask-position: center",
+    ]));
+  }
+  // Never on the new-task page: the greeting has a mark of its own there.
+  rules.push(block(`#root ${PANE}:has([data-testid="chat-empty"])::before, #root ${PANE}:has([data-testid="chat-empty"])::after`, ["content: none !important"]));
+  for (const [mode, alphas] of [["dark", [13, 13, 14]], ["light", [16, 13, 16]]] as const) {
+    const ink = (alpha: number) => `color-mix(in srgb, var(--color-foreground) ${alpha}%, transparent)`;
+    rules.push(block(MODE_SELECTOR[mode], [`--zc-wm-wordmark: ${ink(alphas[0])}`, `--zc-wm-emblem: ${ink(alphas[1])}`, `--zc-wm-hatch: ${ink(alphas[2])}`]));
+  }
+  return rules;
+}
+
+function decorRules(decor: ResolvedDecor): string[] {
+  const rules: string[] = [...textureRules(decor), ...watermarkRules(decor)];
+  const decorated: string[] = [];
+  if (decor.texture?.sidebar && (paints(decor.texture.grid) || decor.texture.hatch)) decorated.push(SIDEBAR);
+  if (rules.length) decorated.push(FRAME);
+  if (decor.watermark?.enabled && (paints(decor.watermark.wordmark) || paints(decor.watermark.emblem))) decorated.push(PANE);
+  // Decoration yields to accessibility settings.
+  if (decorated.length) {
+    const pseudo = decorated.map((host) => `#root ${host}::before, #root ${host}::after`).join(", ");
+    rules.push(
+      `@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {\n${block(pseudo, ["content: none !important"])}\n${block(`#root ${FRAME}`, ["background-image: none !important"])}\n}`,
+    );
+  }
+  if (decor.mark) {
+    rules.push(perMode(decor.mark.image, `#root ${GREETING}::before`, (file) => [
+      "content: \" \"", "display: block", "position: relative", "width: min(60%, 440px)", "aspect-ratio: 1024 / 458",
+      "margin: 0 auto 2px", "pointer-events: none", "user-select: none", `background: ${cssUrl(file)} center / contain no-repeat`,
+    ]));
+    // Leave the original logo alone in any mode without a replacement.
+    rules.push(perMode(decor.mark.image, `#root ${ZCODE_LOGO}`, () => ["display: none !important"]));
+    if (decor.mark.image.dark && decor.mark.darkOpacity < 1) {
+      rules.push(block(`html:root.dark #root ${GREETING}::before`, [`opacity: ${decor.mark.darkOpacity}`]));
+      rules.push(`@media (prefers-contrast: more) {\n${block(`#root ${GREETING}::before`, ["opacity: 1 !important"])}\n}`);
+    }
+  }
+  if (decor.buttons?.texture && paints(decor.buttons.texture)) {
+    const texture = perMode(decor.buttons.texture, `#root ${PRIMARY}:not(:disabled)`, (file) => [
+      "background-repeat: no-repeat", "background-position: right -1px center", "background-origin: border-box",
+      "background-size: auto calc(100% + 2px)", `background-image: ${cssUrl(file)}`,
+    ]);
+    rules.push(`@media (not (prefers-reduced-transparency: reduce)) and (not (prefers-contrast: more)) {\n${texture}\n}`);
+  }
+  if (decor.buttons?.motion) {
+    rules.push(
+      block(`#root button:active:not(:disabled)`, ["filter: brightness(.85)"]),
+      block(`#root ${ASK_CARD} ${PRIMARY}`, ["position: relative"]),
+      block(`#root ${ASK_CARD} ${PRIMARY}::after`, [
+        "content: \" \"", "position: absolute", "left: 6px", "top: 50%", "width: 10px", "height: 55%",
+        "background-color: currentColor", "clip-path: polygon(0 15%, 100% 50%, 0 85%)", "opacity: 0",
+        "transform: translateY(-50%) translateX(-12px) scale(.4)", "transition: opacity .2s ease, transform .2s cubic-bezier(.16, 1, .3, 1)",
+        "pointer-events: none",
+      ]),
+      block(`#root ${ASK_CARD} ${PRIMARY}:hover::after`, ["opacity: 1", "transform: translateY(-50%) translateX(0) scale(1)"]),
+      block(`#root ${ROW}`, ["position: relative"]),
+      // Both corners exist at rest; hovering only fades them in, so a hover never creates geometry.
+      block(`#root ${ROW}::before, #root ${ROW}::after`, [
+        "content: \" \"", "position: absolute", "width: 12px", "height: 12px", "pointer-events: none", "z-index: 2",
+        "background-image: linear-gradient(var(--color-brand), var(--color-brand)), linear-gradient(var(--color-brand), var(--color-brand))",
+        "background-size: 12px 2px, 2px 12px", "background-repeat: no-repeat", "opacity: 0",
+      ]),
+      block(`#root ${ROW}::before`, ["left: 1px", "top: 1px", "background-position: left top, left top"]),
+      block(`#root ${ROW}::after`, ["right: 1px", "bottom: 1px", "background-position: right bottom, right bottom"]),
+      "@keyframes zc-clamp-in { from { opacity: 0 } to { opacity: 1 } }",
+      block(`#root ${ROW}:hover::before, #root ${ROW}:hover::after`, ["animation: zc-clamp-in .18s ease 1 both"]),
+      `@media (prefers-reduced-motion: reduce) {\n${block(`#root ${ASK_CARD} ${PRIMARY}::after, #root ${ROW}::before, #root ${ROW}::after`, ["content: none !important"])}\n}`,
+    );
+  }
+  if (decor.cardLine) {
+    rules.push(
+      block(`#root ${FILES_CARD}`, ["position: relative"]),
+      // The card clips its overflow, so the line is cut into its corners.
+      block(`#root ${FILES_CARD}::after`, ["content: \"\"", "position: absolute", "inset: auto 0 0 0", "height: 2px", "pointer-events: none", `background-image: ${decor.cardLine.gradient}`]),
+    );
+  }
+  if (decor.corners) {
+    if (decor.corners.control) {
+      // !important: ZCode rounds these with utilities of its own and a corner-shape rule, and the
+      // composer's is restated on focus.
+      rules.push(block(inRoot(ROUND_CONTROL), ["corner-shape: round !important", `border-radius: ${decor.corners.control} !important`]));
+    }
+    if (decor.corners.card) rules.push(block(inRoot(ROUND_CARD), [`border-radius: ${decor.corners.card}`]));
+  }
+  const { selection, caret } = decor;
+  for (const mode of ["dark", "light"] as const) {
+    if (selection?.background[mode] || selection?.foreground[mode]) {
+      rules.push(block(`${MODE_SELECTOR[mode]} ::selection`, [
+        ...(selection.background[mode] ? [`background: ${selection.background[mode]}`] : []),
+        ...(selection.foreground[mode] ? [`color: ${selection.foreground[mode]}`] : []),
+      ]));
+    }
+    if (caret?.[mode]) rules.push(block(`${MODE_SELECTOR[mode]} #root input, ${MODE_SELECTOR[mode]} #root textarea, ${MODE_SELECTOR[mode]} #root [contenteditable]:not([contenteditable="false"])`, [`caret-color: ${caret[mode]}`]));
+  }
+  return rules.filter(Boolean);
+}
+
 export function buildCss(look: ResolvedLook): CssResult {
-  const warnings: string[] = [];
+  const warnings = [...look.colorWarnings];
   const rules: string[] = [];
   const safe = (label: string, value: string, kind: CssValueKind): boolean => {
     if (isSafeCssValue(value, kind)) return true;
@@ -419,16 +689,24 @@ export function buildCss(look: ResolvedLook): CssResult {
     }
   }
 
+  rules.push(...decorRules(look.decor));
+
   const startup = look.startup;
-  if (startup.background && safe("startup.background", startup.background, "image")) {
-    rules.push(block("body #loading", [`background: ${startup.background}`]));
-  }
+  const background = startup.background && safe("startup.background", startup.background, "image") ? startup.background : null;
+  if (background) rules.push(block("body #loading", [`background: ${background}`]));
+  // Reject network paths before statSync, including UNC paths on Windows.
+  let logo: string | null = null;
   if (startup.logo) {
+    if (typeof startup.logo === "string" && !/^[\\/]{2}/.test(startup.logo)) {
+      logo = fileUrl(startup.logo);
+    } else warnings.push("ignored unsafe value for startup.logo");
+  }
+  if (logo) {
     rules.push(
       block("#loading .startup-logo-shell", [
         `width: ${startup.logoSize}px`,
         `height: ${startup.logoSize}px`,
-        `background: ${cssUrl(startup.logo)} center / contain no-repeat`,
+        `background: url("${logo}") center / contain no-repeat`,
         "box-shadow: none",
         "border-radius: 0",
       ]),
@@ -439,20 +717,30 @@ export function buildCss(look: ResolvedLook): CssResult {
   }
   // Every startup animation must end, and not before ZCode listens: until its animationend comes,
   // ZCode keeps the startup screen up.
+  let rail: RailAppearance | undefined;
   if (startup.animation === "fade") {
     rules.push(
       "@keyframes zc-startup-fade { from { opacity: 0 } to { opacity: 1 } }",
       unlessReducedMotion(block("#loading .startup-logo-shell", ["transform: none", "animation: zc-startup-fade 0.6s ease forwards"])),
     );
-  } else if (startup.animation === "none") {
+  } else if (startup.animation === "none" || startup.animation === "rail") {
     // Still, but on ZCode's own animation timing: `animation: none`, or an animation that ends
     // early, leaves the screen waiting for the 1s fallback.
     rules.push(
       "@keyframes zc-startup-none { to { opacity: 1 } }",
       block("#loading .startup-logo-shell", ["transform: none", "opacity: 1", "animation-name: zc-startup-none"]),
     );
+    if (startup.animation === "rail") {
+      // Pass the validated appearance directly to the preload. Theme vars can override any
+      // property on the root, so computed CSS must never supply an image URL or request playback.
+      const accent = [look.colors.dark.primary, look.colors.dark["--color-primary"], look.accent.dark, look.accent.light]
+        .find((value) => value && isSafeCssValue(value, "color") && value.trim());
+      // The original startup screen also accepts older local formats such as ICO and BMP.
+      const railLogo = logo && startup.logo && MIME[extname(startup.logo).toLowerCase()] ? logo : null;
+      rail = { accent: accent ?? "#fff500", background: background ?? "#101110", logo: railLogo };
+    }
   }
 
   const css = rules.filter(Boolean).join("\n\n");
-  return { css: css ? `/* ZCode Canvas */\n${css}\n` : "", warnings };
+  return { css: css ? `/* ZCode Canvas */\n${css}\n` : "", warnings: [...warnings, ...look.decor.warnings], rail };
 }

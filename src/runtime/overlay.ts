@@ -6,6 +6,7 @@ import { GLASS_REGIONS, type GlassRegion } from "../shared/glass.ts";
 import type { WallpaperFit } from "../shared/look.ts";
 import { extractColors, generatePalette, PALETTE_VARIANTS, type PaletteVariant } from "../shared/palette.ts";
 import { PET_SCALE, resolvePet } from "../shared/pet.ts";
+import { decorIsEmpty, type ResolvedDecor } from "../shared/decor.ts";
 
 export interface OverlayApi {
   get(): Promise<PanelData>;
@@ -26,6 +27,8 @@ type Preferences = { hidden: boolean; side: "left" | "right"; y: number | null; 
 const defaults = (): Preferences => ({ hidden: false, side: "right", y: null, seen: false, advanced: false });
 const POSITION_HINT = "位置按图片和窗口的剩余空间对齐；填满时会调整裁切。";
 const VARIANT_LABELS: Record<PaletteVariant, string> = { natural: "自然", vivid: "鲜艳", soft: "柔和", oled: "OLED", contrast: "高对比" };
+const STARTUP_LABELS = { pop: "官方动画", fade: "字标淡入", rail: "进度条", none: "静止" } as const;
+const TEXTURE_LABELS = { off: "关", light: "轻", full: "全" } as const;
 const REGION_KNOBS = { frame: "frameTransparency", main: "mainTransparency", card: "cardTransparency", input: "inputTransparency" } as const;
 const REGION_BLUR_KNOBS = { main: "mainBlur", card: "cardBlur", input: "inputBlur" } as const;
 /** Longest side of the downscaled copy colors are read from. */
@@ -44,6 +47,38 @@ function pickerColor(value: unknown): string | null {
   const values = channels.map(Number);
   if (values.some((channel) => channel < 0 || channel > 255)) return null;
   return `#${values.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("")}`;
+}
+
+type DecorControls = Record<string,
+  Pick<HTMLButtonElement, "dataset" | "setAttribute" | "disabled">[] | Pick<HTMLSelectElement, "value" | "disabled">>;
+
+/** Two choices always use buttons, even when the values are style or emblem names. */
+export function syncDecorControls(controls: DecorControls, decor: ResolvedDecor, off: boolean): void {
+  const sync = (name: string, value: string, unusable = false) => {
+    const control = controls[name];
+    if (!control) return;
+    const disabled = off || unusable;
+    if (Array.isArray(control)) {
+      for (const button of control) {
+        button.setAttribute("aria-pressed", String(button.dataset.value === value));
+        button.disabled = disabled;
+      }
+    } else {
+      control.value = value;
+      control.disabled = disabled;
+    }
+  };
+  const toggle = (name: string, on: boolean, unusable = false) => sync(name, on ? "on" : "off", unusable);
+  sync("texture", decor.texture?.level ?? "off");
+  toggle("textureSidebar", !!decor.texture?.sidebar, !decor.texture);
+  toggle("watermark", !!decor.watermark?.enabled);
+  sync("watermarkStyle", decor.watermark?.style ?? "", !decor.watermark?.enabled);
+  sync("watermarkEmblem", decor.watermark?.emblemName ?? "", !decor.watermark?.enabled);
+  toggle("buttonTexture", !!decor.buttons?.texture);
+  toggle("buttonMotion", !!decor.buttons?.motion);
+  toggle("cardLine", !!decor.cardLine);
+  toggle("corners", !!decor.corners);
+  toggle("mark", !!decor.mark);
 }
 
 /** Isolated, owned DOM only. No global bridge, host selectors, polling, or notification observer. */
@@ -81,7 +116,13 @@ export function mountOverlay(api: OverlayApi): { open(): void; refresh(): void }
             <label class="select-row">强调色<span class="spacer"></span><small id="accent-current" class="accent-current"></small><input type="color" id="accent" aria-label="强调色"></label>
             <label class="select-row" id="material-row">原生材质<select id="material" aria-label="原生材质"><option value="none">无</option><option value="acrylic">亚克力</option><option value="mica">云母</option><option value="tabbed">标签云母</option></select></label>
             <div id="material-hint" class="hint" role="note" hidden></div>
+            <label class="select-row" id="tier-row" hidden>暗色档位<select id="dark-tier" aria-label="暗色档位"></select></label>
+            <label class="select-row" id="startup-row" title="启动画面在 ZCode 启动时播放">启动画面<select id="startup-animation" aria-label="启动画面"></select></label>
             <button id="reset-theme" class="text-button" title="恢复主题默认外观，保留当前壁纸">恢复主题默认</button>
+          </details>
+          <details id="decor-details" class="advanced" hidden><summary>主题装饰<span id="decor-custom" class="custom-tag" hidden>已自定义</span></summary>
+            <div id="decor-rows"></div>
+            <div id="decor-hint" class="hint" role="note" hidden></div>
           </details>
           <details id="region-details" class="advanced"><summary>分区玻璃<span id="region-custom" class="custom-tag" hidden>已自定义</span></summary>
             <div class="hint">没有单独调过的区域跟随「界面透明」和「界面模糊」。菜单、弹窗和提示始终不透明。</div>
@@ -651,8 +692,90 @@ export function mountOverlay(api: OverlayApi): { open(): void; refresh(): void }
     if (painted !== sampledUrl) { sampledUrl = painted; sampleWallpaper(painted); }
     else renderPalette();
     studio.render();
+    renderDecor();
     renderPet();
     position();
+  }
+  /** The decor controls of the active theme, by name: the buttons of a switch or the dropdown. */
+  let decorControls: DecorControls = {};
+
+  /**
+   * The decor controls exist only for what the active theme defines. Rows are built once per theme
+   * and only their state is refreshed afterwards, so an open dropdown keeps its focus while the
+   * panel re-renders.
+   */
+  function renderDecor() {
+    if (!data) return;
+    const defaults = data.defaults.decor;
+    const effective = data.effective.decor;
+    const off = data.config.enabled === false;
+    const rows = $("decor-rows");
+    if (rows.dataset.signature !== (data.config.theme ?? "")) {
+      rows.dataset.signature = data.config.theme ?? "";
+      rows.replaceChildren();
+      decorControls = {};
+      const row = (name: string, label: string, options: ReadonlyArray<readonly [string, string]>, pick: (value: string) => Promise<unknown>, message: string | ((data: PanelData) => string) = "已更新 · 所有窗口同步") => {
+        const line = document.createElement(options.length === 2 ? "div" : "label");
+        line.className = "select-row";
+        const text = document.createElement("span"); text.textContent = label; line.append(text);
+        if (options.length === 2) {
+          const group = document.createElement("span"); group.className = "mode-switch"; group.setAttribute("role", "group"); group.setAttribute("aria-label", label);
+          const buttons = options.map(([value, title]) => {
+            const button = document.createElement("button"); button.type = "button"; button.dataset.value = value; button.textContent = title;
+            listen(button, "click", () => mutate(() => pick(value), message));
+            group.append(button);
+            return button;
+          });
+          line.append(group);
+          decorControls[name] = buttons;
+        } else {
+          const select = document.createElement("select"); select.setAttribute("aria-label", label);
+          for (const [value, title] of options) { const option = document.createElement("option"); option.value = value; option.textContent = title; select.append(option); }
+          listen(select, "change", () => mutate(() => pick(select.value), message));
+          line.append(select);
+          decorControls[name] = select;
+        }
+        rows.append(line);
+      };
+      const toggle = (name: string, label: string, input: (on: boolean) => PanelInput, message?: string | ((data: PanelData) => string)) =>
+        row(name, label, [["off", "关"], ["on", "开"]], (value) => api.apply(input(value === "on")), message);
+      if (defaults.texture) {
+        row("texture", "工业底纹", Object.entries(TEXTURE_LABELS), (value) => api.apply({ texture: value === "off" ? null : value }),
+          (next: PanelData) => (next.effective.decor.texture ? `工业底纹：${TEXTURE_LABELS[next.effective.decor.texture.level]}` : "工业底纹已关闭"));
+        toggle("textureSidebar", "侧栏底纹", (on) => ({ textureSidebar: on }));
+      }
+      if (defaults.watermark?.wordmark || defaults.watermark?.emblem) {
+        toggle("watermark", "字标水印", (on) => ({ watermark: on }), (next: PanelData) => (next.effective.decor.watermark?.enabled ? "字标水印已显示" : "字标水印已隐藏"));
+        row("watermarkStyle", "字标样式", [["solid", "实心"], ["hatch", "斜纹"]], (value) => api.apply({ watermarkStyle: value }));
+        if (defaults.watermark?.emblems.length) row("watermarkEmblem", "徽标", defaults.watermark.emblems.map((name) => [name, name] as const), (value) => api.apply({ watermarkEmblem: value }));
+      }
+      if (defaults.buttons?.texture) toggle("buttonTexture", "按钮材质", (on) => ({ buttonTexture: on }), (next: PanelData) => (next.effective.decor.buttons?.texture ? "主按钮带上了材质" : "主按钮恢复纯色"));
+      if (defaults.buttons) toggle("buttonMotion", "按钮动效", (on) => ({ buttonMotion: on }), (next: PanelData) => (next.effective.decor.buttons?.motion ? "按钮动效已开启" : "按钮动效已关闭"));
+      if (defaults.cardLine) toggle("cardLine", "文件卡片彩条", (on) => ({ cardLine: on }), (next: PanelData) => (next.effective.decor.cardLine ? "文件卡片带上了彩条" : "文件卡片彩条已关闭"));
+      if (defaults.corners) toggle("corners", "小倒角", (on) => ({ corners: on }), (next: PanelData) => (next.effective.decor.corners ? "输入框改用小倒角" : "输入框恢复 ZCode 的圆角"));
+      if (defaults.mark) toggle("mark", "新任务页品牌标", (on) => ({ mark: on }), (next: PanelData) => (next.effective.decor.mark ? "新任务页品牌标已显示" : "新任务页品牌标已隐藏"));
+    }
+    syncDecorControls(decorControls, effective, off);
+    $("decor-details").hidden = decorIsEmpty(defaults) && decorIsEmpty(effective);
+    $("decor-custom").hidden = !data.config.decor;
+    // The dark tiers the theme offers, and the startup screen.
+    const tiers = data.effective.darkTiers;
+    const tierSelect = $<HTMLSelectElement>("dark-tier");
+    const options = data.defaults.darkTier == null && tiers.length ? ["", ...tiers] : tiers;
+    if ((tierSelect.dataset.signature ?? "") !== options.join("\n")) {
+      tierSelect.dataset.signature = options.join("\n");
+      tierSelect.replaceChildren(...options.map((name) => { const option = document.createElement("option"); option.value = name; option.textContent = name || "主题默认"; return option; }));
+    }
+    $("tier-row").hidden = tiers.length === 0;
+    tierSelect.value = data.effective.darkTier ?? "";
+    tierSelect.disabled = off;
+    const startup = $<HTMLSelectElement>("startup-animation");
+    if (!startup.options.length) for (const [value, name] of Object.entries(STARTUP_LABELS)) { const option = document.createElement("option"); option.value = value; option.textContent = name; startup.append(option); }
+    startup.value = data.effective.startup.animation;
+    startup.disabled = off;
+    const rail = data.effective.startup.animation === "rail";
+    $("decor-hint").textContent = rail ? "进度条铺满左缘后横扫整屏；选到它的那一刻会预览一次。" : "启动画面在 ZCode 启动时播放，这里的选择下次启动生效。";
+    $("decor-hint").hidden = !rail && $("decor-details").hidden;
   }
   function renderPet() {
     if (!data) return;
@@ -759,6 +882,9 @@ export function mountOverlay(api: OverlayApi): { open(): void; refresh(): void }
     listen(input, "change", () => applyPet(id === "pet-scale" ? { scale: Number(input.value) } : { volume: Number(input.value) }, id === "pet-scale" ? "已调整桌宠大小" : "已调整桌宠音量"));
   }
   listen($("theme-details"), "toggle", position);
+  listen($("decor-details"), "toggle", position);
+  listen($("dark-tier"), "change", () => mutate(() => api.apply({ darkTier: $<HTMLSelectElement>("dark-tier").value || null }), (next) => `暗色档位：${next.effective.darkTier ?? "主题默认"}`));
+  listen($("startup-animation"), "change", () => mutate(() => api.apply({ startupAnimation: $<HTMLSelectElement>("startup-animation").value }), "启动画面已更新 · 下次启动 ZCode 时生效"));
   listen($("region-details"), "toggle", position);
   listen($("wallpaper-details"), "toggle", position);
   listen(window, "resize", () => { menu.hidden = true; position(); updateHints(); });

@@ -55,20 +55,28 @@ export const ZCODE_SYNC_ACTIVE_TASK_SESSION = "zcode:sync-active-task-session";
 
 export const PROTOCOL_VERSION = 1;
 
+/** Sent only on initial GET or to the window explicitly previewing the rail. */
+export interface RailAppearance {
+  accent: string;
+  background: string;
+  logo: string | null;
+}
+
 export interface CanvasStatePayload {
   v: number;
   css: string;
+  rail?: RailAppearance;
 }
 
-export function encodeState(css: string): CanvasStatePayload {
-  return { v: PROTOCOL_VERSION, css };
+export function encodeState(css: string, rail?: RailAppearance): CanvasStatePayload {
+  return { v: PROTOCOL_VERSION, css, ...(rail && { rail }) };
 }
 
-/** The CSS of the payload, or null when it comes from an incompatible (newer) protocol. */
-export function decodeState(payload: unknown): string | null {
-  if (typeof payload === "string") return payload; // a main process older than versioned payloads
+/** A legacy main can supply just CSS. Ignore an incompatible (newer) protocol. */
+export function decodeState(payload: unknown): CanvasStatePayload | null {
+  if (typeof payload === "string") return encodeState(payload);
   if (typeof payload !== "object" || payload === null) return null;
-  const { v, css } = payload as Partial<CanvasStatePayload>;
+  const { v, css, rail } = payload as Partial<CanvasStatePayload>;
   if (v !== PROTOCOL_VERSION || typeof css !== "string") return null;
-  return css;
+  return encodeState(css, rail);
 }

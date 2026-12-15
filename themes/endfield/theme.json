@@ -1,51 +1,53 @@
 {
   "$schema": "https://raw.githubusercontent.com/Kevinzzz6/zcode-canvas/main/schema/theme.schema.json",
   "format": 1,
-  "name": "终末地 · 谷地黄",
-  "description": "终末地官网风格：谷地黄信号色、等高线地形壁纸、全直角；暗色墨黑底，亮色奶油纸底（改编自 dsh-theme-endfield，MIT）",
+  "name": "终末地工业 · 谷地黄",
+  "description": "终末地工业终端风格：奶油纸与墨黑、谷地黄信号色、官网微圆角、工业底纹与 ENDFIELD / INDUSTRIES 水印（改编自 dsh-theme-endfield-industries，MIT）",
   "author": "ZCode Canvas",
-  "version": "1.0.0",
-  "license": "MIT",
-  "source": "https://github.com/ymh0000123/dsh-theme-endfield",
+  "version": "2.0.0",
+  "license": "MIT AND LicenseRef-Endfield-Artwork",
+  "source": "https://github.com/Cyfarw9dd/dsh-theme-endfield-industries",
   "modes": [
     "dark",
     "light"
   ],
   "colors": {
     "dark": {
-      "background-win-alt": "#101110",
-      "background-alt": "#101110",
-      "sidebar": "#101110",
-      "background": "#101110",
-      "panel": "#101110",
-      "header": "#101110",
-      "tab": "#101110",
-      "tab-active": "#181a18",
-      "card": "#181a18",
-      "card-selected": "#1e201d",
-      "input": "#181a18",
-      "input-focused": "#181a18",
-      "secondary": "#1e201d",
-      "tag": "#1e201d",
-      "tooltip": "#1e201d",
-      "tooltip-tag": "#262825",
-      "popover": "#1c1e1c",
-      "popover-header": "#181a18",
-      "menu": "#1c1e1c",
-      "menu-hover": "#262825",
-      "toast": "#1c1e1c",
-      "border": "#343633",
-      "border-hover": "#4a4d49",
+      "background-win-alt": "#1c1c1b",
+      "background-alt": "#1c1c1b",
+      "sidebar": "#1c1c1b",
+      "background": "#1c1c1b",
+      "panel": "#1c1c1b",
+      "header": "#1c1c1b",
+      "tab": "#1c1c1b",
+      "terminal-bg": "#1c1c1b",
+      "tab-active": "#232322",
+      "card": "#232322",
+      "input": "#232322",
+      "input-focused": "#232322",
+      "popover-header": "#232322",
+      "card-selected": "#2b2b29",
+      "secondary": "#2b2b29",
+      "tag": "#2b2b29",
+      "menu-hover": "#2b2b29",
+      "accent": "#2b2b29",
+      "tooltip": "#272726",
+      "popover": "#272726",
+      "menu": "#272726",
+      "toast": "#272726",
+      "tooltip-tag": "#343433",
+      "border": "#3c3c3b",
+      "border-hover": "#575755",
+      "foreground": "#d9d9d4",
+      "foreground-subtle": "#94948f",
+      "foreground-subtlest": "#6b6c68",
+      "tooltip-foreground": "#d9d9d4",
+      "terminal-fg": "#d9d9d4",
       "hover": "rgba(245, 245, 240, 0.05)",
       "surface": "rgba(245, 245, 240, 0.04)",
       "surface-hover": "rgba(245, 245, 240, 0.08)",
-      "foreground": "#f5f5f0",
-      "foreground-subtle": "#898d89",
-      "foreground-subtlest": "#5f625e",
+      "selected": "rgba(245, 245, 240, 0.09)",
       "foreground-inverse": "#101110",
-      "accent": "#1e201d",
-      "terminal-bg": "#101110",
-      "terminal-fg": "#f5f5f0",
       "destructive": "#ff6b61",
       "success": "#4fbf5c",
       "warning": "#ffb700",
@@ -54,7 +56,6 @@
       "brand": "#fff500",
       "ring": "#fff500",
       "input-border-focused": "#fff500",
-      "selected": "rgba(245, 245, 240, 0.09)",
       "terminal-cursor": "#fff500",
       "terminal-cursor-accent": "#101110",
       "terminal-selection": "rgba(255, 245, 0, 0.28)",
@@ -74,32 +75,34 @@
       "panel": "#e8e8e2",
       "header": "#e8e8e2",
       "tab": "#e8e8e2",
+      "terminal-bg": "#f2f2ec",
       "tab-active": "#f2f2ec",
       "card": "#f2f2ec",
-      "card-selected": "#dcddd6",
       "input": "#f2f2ec",
       "input-focused": "#f2f2ec",
+      "popover-header": "#e8e8e2",
+      "card-selected": "#dcddd6",
       "secondary": "#dcddd6",
       "tag": "#dcddd6",
-      "tooltip": "#101110",
-      "tooltip-foreground": "#f5f5f0",
-      "popover": "#f2f2ec",
-      "popover-header": "#e8e8e2",
-      "menu": "#f2f2ec",
       "menu-hover": "#dcddd6",
+      "accent": "#dcddd6",
+      "tooltip": "#f2f2ec",
+      "popover": "#f2f2ec",
+      "menu": "#f2f2ec",
       "toast": "#f2f2ec",
+      "tooltip-tag": "#dcddd6",
       "border": "#d8d9d5",
       "border-hover": "#b6b8b3",
-      "hover": "rgba(16, 17, 16, 0.05)",
-      "surface": "rgba(16, 17, 16, 0.04)",
-      "surface-hover": "rgba(16, 17, 16, 0.08)",
       "foreground": "#101110",
       "foreground-subtle": "#4a4c48",
       "foreground-subtlest": "#8a8c86",
-      "foreground-inverse": "#f5f5f0",
-      "accent": "#dcddd6",
-      "terminal-bg": "#f2f2ec",
+      "tooltip-foreground": "#101110",
       "terminal-fg": "#101110",
+      "hover": "rgba(16, 17, 16, 0.05)",
+      "surface": "rgba(16, 17, 16, 0.04)",
+      "surface-hover": "rgba(16, 17, 16, 0.08)",
+      "selected": "rgba(255, 245, 0, 0.22)",
+      "foreground-inverse": "#f2f2ec",
       "destructive": "#ff3b30",
       "success": "#2f9e44",
       "warning": "#d9822b",
@@ -108,7 +111,6 @@
       "brand": "#6b5d00",
       "ring": "#6b5d00",
       "input-border-focused": "#6b5d00",
-      "selected": "rgba(255, 245, 0, 0.22)",
       "terminal-cursor": "#6b5d00",
       "terminal-cursor-accent": "#f2f2ec",
       "terminal-selection": "rgba(255, 245, 0, 0.4)",
@@ -121,25 +123,156 @@
       "file-node-foreground": "#6b5d00"
     }
   },
-  "radius": 0,
-  "wallpaper": {
-    "fit": "cover",
-    "dim": 0,
-    "dark": {
-      "image": "wallpaper-dark.svg"
+  "darkTiers": {
+    "舒适": {},
+    "微暖工业灰": {
+      "background-win-alt": "#161615",
+      "background-alt": "#161615",
+      "sidebar": "#161615",
+      "background": "#161615",
+      "panel": "#161615",
+      "header": "#161615",
+      "tab": "#161615",
+      "terminal-bg": "#161615",
+      "tab-active": "#1e1e1c",
+      "card": "#1e1e1c",
+      "input": "#1e1e1c",
+      "input-focused": "#1e1e1c",
+      "popover-header": "#1e1e1c",
+      "card-selected": "#262623",
+      "secondary": "#262623",
+      "tag": "#262623",
+      "menu-hover": "#262623",
+      "accent": "#262623",
+      "tooltip": "#222220",
+      "popover": "#222220",
+      "menu": "#222220",
+      "toast": "#222220",
+      "tooltip-tag": "#2f2f2c",
+      "border": "#393834",
+      "border-hover": "#54524c",
+      "foreground": "#e8e6df",
+      "foreground-subtle": "#a09e96",
+      "foreground-subtlest": "#666560",
+      "tooltip-foreground": "#e8e6df",
+      "terminal-fg": "#e8e6df"
     },
-    "light": {
-      "image": "wallpaper-light.svg"
+    "官网中性": {
+      "background-win-alt": "#191919",
+      "background-alt": "#191919",
+      "sidebar": "#191919",
+      "background": "#191919",
+      "panel": "#191919",
+      "header": "#191919",
+      "tab": "#191919",
+      "terminal-bg": "#191919",
+      "tab-active": "#222222",
+      "card": "#222222",
+      "input": "#222222",
+      "input-focused": "#222222",
+      "popover-header": "#222222",
+      "card-selected": "#2a2a2a",
+      "secondary": "#2a2a2a",
+      "tag": "#2a2a2a",
+      "menu-hover": "#2a2a2a",
+      "accent": "#2a2a2a",
+      "tooltip": "#262626",
+      "popover": "#262626",
+      "menu": "#262626",
+      "toast": "#262626",
+      "tooltip-tag": "#333333",
+      "border": "#3a3a39",
+      "border-hover": "#525252",
+      "foreground": "#e4e4df",
+      "foreground-subtle": "#9a9a95",
+      "foreground-subtlest": "#696969",
+      "tooltip-foreground": "#e4e4df",
+      "terminal-fg": "#e4e4df"
     }
   },
-  "glass": {
-    "opacity": 0.55,
-    "blur": 0
+  "darkTier": "舒适",
+  "vars": {
+    "--radius-xs": "0.125rem",
+    "--radius-sm": "0.25rem",
+    "--radius-md": "0.25rem",
+    "--radius-lg": "0.25rem",
+    "--radius-xl": "0.25rem",
+    "--radius-2xl": "0.5rem",
+    "--radius-3xl": "0.5rem",
+    "--radius-4xl": "0.75rem"
   },
+  "wallpaper": null,
   "startup": {
-    "background": "linear-gradient(90deg, #fff500 0 10px, #101110 10px)",
+    "background": "#101110",
     "logo": "logo.svg",
     "logoSize": 360,
     "animation": "fade"
+  },
+  "decor": {
+    "texture": {
+      "level": "full",
+      "grid": "texture-grid.svg",
+      "hatch": true,
+      "wave": {
+        "dark": "texture-wave-dark.png",
+        "light": "texture-wave.png"
+      },
+      "band": {
+        "light": "texture-band.png"
+      },
+      "glow": "#fff500",
+      "sidebar": false
+    },
+    "watermark": {
+      "enabled": true,
+      "wordmark": "watermark-wordmark.svg",
+      "emblems": {
+        "英文": "emblem-en.svg",
+        "中文": "emblem-zh.svg"
+      },
+      "emblem": "英文",
+      "style": "hatch"
+    },
+    "mark": {
+      "image": "mark.svg",
+      "darkOpacity": 0.8
+    },
+    "buttons": {
+      "texture": {
+        "dark": "button-texture.svg",
+        "light": "button-texture-inverted.svg"
+      },
+      "motion": true
+    },
+    "selection": {
+      "background": {
+        "dark": "#6a6a6a",
+        "light": "#d9d9d9"
+      },
+      "foreground": {
+        "dark": "#ffffff",
+        "light": "#101110"
+      }
+    },
+    "caret": {
+      "dark": "#d9d9d9",
+      "light": "#666666"
+    },
+    "cardLine": {
+      "colors": [
+        "#ff00f0",
+        "#fffa00",
+        "#00ffa2"
+      ],
+      "widths": [
+        1,
+        1,
+        4
+      ]
+    },
+    "corners": {
+      "control": 4,
+      "card": 8
+    }
   }
 }

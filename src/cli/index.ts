@@ -109,7 +109,18 @@ function helpText(): string {
   startup.background          启动画面背景（颜色或渐变）
   startup.logo                启动 logo 图片路径
   startup.logoSize            启动 logo 尺寸 px
-  startup.animation           ${STARTUP_ANIMATIONS.join(" | ")}
+  startup.animation           ${STARTUP_ANIMATIONS.join(" | ")}（rail = 左缘进度条，充满后横扫整屏）
+  darkTier                    暗色档位的名称，如 "微暖工业灰"；主题用 darkTiers 声明了几档就是其中之一
+  decor.texture               off | light | full，主内容区的工业底纹
+  decor.texture.sidebar       true | false，侧栏也铺底纹
+  decor.watermark             on | off，主内容区的字标水印
+  decor.watermark.style       solid | hatch，字标样式
+  decor.watermark.emblem      徽标版本的名称，如 "中文"
+  decor.mark                  on | off，新任务页标题上方的品牌标
+  decor.buttons.texture       on | off，主按钮上的材质
+  decor.buttons.motion        true | false，按钮动效
+  decor.cardLine              on | off，文件卡片底边的彩条
+  decor.corners               on | off，输入框的小倒角
   pet.enabled                 true | false（默认 false）
   pet.scale                   桌宠大小 ${PET_SCALE.min}~${PET_SCALE.max}（默认 ${PET_SCALE.fallback}）
   pet.volume                  音量 0~1，0 = 静音
@@ -150,6 +161,7 @@ function writeConfig(config: CanvasConfig) {
 }
 
 const FILE_KEYS = new Set(["wallpaper.image", "wallpaper.dark.image", "wallpaper.light.image", "startup.logo"]);
+const DECOR_KEY = /^(darkTier|decor(\.(texture(\.sidebar)?|watermark(\.(style|emblem))?|mark|buttons(\.(texture|motion))?|cardLine|corners))?)$/;
 const ALLOWED_KEY = /^(enabled|theme|accent|accent\.(dark|light)|colors\.(dark|light)\.(--color-)?[a-z0-9][a-z0-9-]*|radius|palette\.(seed|variant|backdrop)|vars\.((dark|light)\.)?--[\w-]+|wallpaper\.((dark|light)\.)?(image|fit|position|blur|dim|overlay|scale|saturate|brightness|contrast|grayscale)|glass\.(material|opacity|blur)|glass\.regions\.(frame\.opacity|(main|card|input)\.(opacity|blur))|startup\.(background|logo|logoSize|animation)|pet\.(enabled|scale|volume|sound|bubble|tps|desktop))$/;
 const UNSETTABLE_GROUP = /^(colors|colors\.(dark|light)|palette|vars|vars\.(dark|light)|wallpaper|wallpaper\.(dark|light)|glass|glass\.regions|glass\.regions\.(frame|main|card|input)|startup|pet)$/;
 
@@ -364,8 +376,81 @@ function use(id: string | undefined) {
   console.log(`✓ 主题: ${config.theme ?? "（无）"}`);
 }
 
+/**
+ * `set` / `unset` of the decor controls and of darkTier. They write one field of config.decor, so
+ * the rest of the theme's decor stays; `unset` takes the override away, section by section.
+ */
+function setDecor(key: string, raw: string | undefined, remove: boolean) {
+  const config = readConfig(home) as Record<string, unknown>;
+  const fail = (message: string): never => { throw new Error(`${key} ${message}`); };
+  const name = () => (raw!.trim() && [...raw!].length <= 24 && !/[\u0000-\u001f\u007f]/.test(raw!) ? raw! : fail("需要一个不超过 24 个字符的名称"));
+  const onOff = <T>(on: T, off: T): T => (raw === "on" ? on : raw === "off" ? off : fail("只能是 on | off"));
+  const bool = () => (raw === "true" ? true : raw === "false" ? false : fail("只能是 true | false"));
+  const oneOf = <T extends string>(allowed: readonly T[]): T => (allowed.includes(raw as T) ? (raw as T) : fail(`只能是 ${allowed.join(" | ")}`));
+  let written: string;
+  if (remove) {
+    written = `✓ 已删除 ${key}`;
+    if (key === "darkTier" || key === "decor") delete config[key];
+    else {
+      const [section, field] = key.split(".").slice(1) as [string, string | undefined];
+      const decor: Record<string, unknown> = { ...((config.decor as Record<string, unknown> | null | undefined) ?? {}) };
+      if (field === undefined) delete decor[section];
+      else if (decor[section] && typeof decor[section] === "object") {
+        const own = { ...(decor[section] as Record<string, unknown>) };
+        delete own[field];
+        if (Object.keys(own).length) decor[section] = own;
+        else delete decor[section];
+      }
+      if (Object.keys(decor).length) config.decor = decor;
+      else delete config.decor;
+    }
+  } else if (key === "darkTier") {
+    config.darkTier = name();
+    written = `✓ ${key} = ${JSON.stringify(config.darkTier)}`;
+  } else {
+    const patch: Record<string, unknown> = (() => {
+      switch (key) {
+        case "decor.texture": return { texture: raw === "off" ? null : { level: oneOf(["light", "full"]) } };
+        case "decor.texture.sidebar": return { texture: { sidebar: bool() } };
+        case "decor.watermark": return { watermark: onOff({ enabled: true }, { enabled: false }) };
+        case "decor.watermark.style": return { watermark: { style: oneOf(["solid", "hatch"]) } };
+        case "decor.watermark.emblem": return { watermark: { emblem: name() } };
+        // "on" is the theme's own again, i.e. no override left.
+        case "decor.mark": return { mark: onOff(undefined, null) };
+        case "decor.buttons.texture": return { buttons: { texture: onOff(undefined, null) } };
+        case "decor.buttons.motion": return { buttons: { motion: bool() } };
+        // "on" is the theme's own again, i.e. no override left.
+        case "decor.cardLine": return { cardLine: onOff(undefined, null) };
+        case "decor.corners": return { corners: onOff(undefined, null) };
+        default: throw new Error(`未知的键 "${key}"，运行 \`zcode-canvas help\` 查看可设置的键。`);
+      }
+    })();
+    const decor: Record<string, unknown> = { ...((config.decor as Record<string, unknown> | null | undefined) ?? {}) };
+    for (const [section, value] of Object.entries(patch)) {
+      // A section patch merges into what is already overridden; `on` (undefined) drops the override.
+      if (value === undefined) delete decor[section];
+      else if (value !== null && typeof value === "object") {
+        const current = decor[section];
+        const own = current && typeof current === "object" ? { ...(current as Record<string, unknown>) } : {};
+        for (const [field, override] of Object.entries(value)) {
+          if (override === undefined) delete own[field];
+          else own[field] = override;
+        }
+        if (Object.keys(own).length) decor[section] = own;
+        else delete decor[section];
+      } else decor[section] = value;
+    }
+    if (Object.keys(decor).length) config.decor = decor;
+    else delete config.decor;
+    written = `✓ ${key} = ${JSON.stringify(raw)}`;
+  }
+  writeConfig(config as CanvasConfig);
+  console.log(written);
+}
+
 function set(key: string | undefined, raw: string | undefined, remove = false) {
   if (!key || (!remove && raw === undefined)) throw new Error(remove ? "用法: zcode-canvas unset <键>" : "用法: zcode-canvas set <键> <值>");
+  if (DECOR_KEY.test(key)) return setDecor(key, raw, remove);
   if (!ALLOWED_KEY.test(key) && !(remove && UNSETTABLE_GROUP.test(key))) throw new Error(`未知的键 "${key}"，运行 \`zcode-canvas help\` 查看可设置的键。`);
   const config = readConfig(home) as Record<string, unknown>;
   const value = remove ? undefined : parseValue(key, raw!);

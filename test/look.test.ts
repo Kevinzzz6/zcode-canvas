@@ -202,6 +202,14 @@ test("wallpaper and startup logo become file URLs; overlay waits for startup-rea
   assert.match(css, /animation-name: zc-startup-none/);
 });
 
+test("the official startup screen keeps existing local logo formats", () => {
+  for (const extension of ["ico", "bmp"]) {
+    const result = buildCss(resolveLook({ startup: { animation: "fade", logo: `brand.${extension}` } }, null, "/home"));
+    assert.ok(result.css.includes(`brand.${extension}`));
+    assert.deepEqual(result.warnings, []);
+  }
+});
+
 test("startup animations always end, and motion gives way to reduced motion", () => {
   const css = (animation: StartupAnimation) => buildCss(resolveLook({ startup: { animation } }, null, "/home")).css;
   // pop is ZCode's own animation, which already honors reduced motion.

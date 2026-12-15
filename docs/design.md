@@ -21,6 +21,7 @@
 |---|---|---|
 | asar 补丁与还原、CSS 白名单、主题格式、配置读写、保存为主题 | 稳定 | 还原与官方文件逐字节一致；macOS 上 `restore` 之后整个 ZCode.app 与官方安装逐字节一致，官方签名在内（旧版 Canvas 重签时没有留底的安装除外，那种要重装一次 ZCode）；theme.json format 1 只做向后兼容的新增；CSS 值只接受白名单语法；保存出的主题自包含，且与保存前外观一致 |
 | 菜单、托盘、快捷键、外观中心入口 | 尽力而为 | ZCode 改版后允许暂时失效，但不能影响 ZCode 本身 |
+| 主题里的装饰（`decor`：底纹、水印、品牌标、按钮材质与动效、选区与光标）、暗色档位（`darkTiers`）、进度条启动板（`startup.animation: "rail"`） | 尽力而为（格式稳定） | 字段属于 theme.json format 1，只做兼容新增，值按白名单校验，非法项忽略并记日志；ZCode 改版后允许某项装饰不再显示或位置不对，但只影响这一项，不影响配色、壁纸，更不影响 ZCode 本身 |
 | 桌宠的状态感知与测速 | 尽力而为 | 读不懂日志时只会待机，读不了用量表时不显示速度，不报错、不影响 ZCode；默认关闭 |
 
 改动稳定部分时，必须保持上表里的承诺，并补测试锁定。尽力而为部分的改动，只要求不越过安全底线。
@@ -40,6 +41,10 @@
 | 启动画面的退场时机：React 首次渲染完成、且收到 `.startup-logo-shell` 的 `animationend` 后才移除；这段脚本构建后并入主程序包，包开始执行后才开始监听，等不到就 1 秒兜底；减少动画模式下不等动画，由官方样式让 logo 静止 | `packages/desktop/src/renderer/index.html` 的内联脚本与样式 | `src/shared/css.ts` 的启动动画 | 启动画面多停留最多 1 秒，或动画没播完就被撤下 |
 | 主窗口页面路径 `out/renderer/index.html`，其他窗口带 `windowKind` 参数 | `packages/desktop/src/main` 中创建窗口的代码 | `src/runtime/preload.ts`、`src/runtime/main.ts` 的 `senderIsMainWindow` | 样式不注入，或注入到错误的窗口 |
 | 主渲染页允许 preload 向文档根节点追加自有 Shadow DOM；入口默认位于右侧、底部上方约 220px 的几何假设 | 主渲染页与窗口布局（不查询状态栏、编辑器或通知容器） | `src/runtime/overlay.ts` | 浮层可能无法显示，或入口与宿主内容重叠；可拖动、隐藏、重置，快捷键/托盘仍可唤起 |
+| 装饰挂靠的页面结构（4.2.0 构建产物，未对照源码）：对话区 `section[data-workspace-conversation-frame]`，以及它里面（隔着 ZCode 自己的一层 `div` 包装）的对话视图 `main.relative`；侧栏 `[data-workspace-sidebar-panel]`；新任务页 `[data-testid="chat-empty"]` 与其中的 `[data-v4-draft-greeting]`；会话行 `[data-task-item-key]`；提问 / 批准卡片 `[data-elicitation-dialog-card]`；实心主按钮 `button.bg-brand` | `WorkspaceShellLayout` 一带的构建产物 | `src/shared/css.ts` 的 `FRAME`、`PANE`、`SIDEBAR`、`GREETING`、`ROW`、`ASK_CARD`、`PRIMARY` | 对应的装饰画不出来；水印只靠 `:has([data-testid="chat-empty"])` 在新任务页收起，这个选择器失效时水印会出现在新任务页上。其余装饰和全部配色不受影响 |
+| 装饰里只靠类名和属性认出来的元素（4.2.0 构建产物）：已更改文件卡片是 `.rounded-xl.border.border-border.bg-card.shadow-none:has(> div > button[aria-label])`（没有 testid）；输入框 `[data-composer-layout]`（ZCode 写死 32px 圆角）、用户消息气泡 `[data-v4-user-input-bubble]`（24px）、分享卡片 `.highspeed-share-dialog__card` / `.highspeed-sidebar-share-card`；新任务页 ZCode 自己的标志是 `[data-testid="chat-empty"]` 下带 `aria-hidden` 且含 svg 或 `[data-v4-draft-logo]` 的那个 div | `ConversationFileSummaryPanel`、新任务空状态 `Run` 组件、`styles.css` 的构建产物 | `src/shared/css.ts` 的 `FILES_CARD`、`ROUND_CONTROL`、`ROUND_CARD`、`ZCODE_LOGO` | 彩条画不到卡片上，或画到别的同形卡片上；输入框回到 ZCode 自己的大圆角；新任务页同时出现 ZCode 标志和主题品牌标。其余外观不受影响 |
+| 进度条启动板由主进程通过首次握手和当前窗口的显式预览响应传递参数。preload 可能早于 `<html>` 执行，等根节点出现就挂载并停止观察 | 无（只用文档根节点、自有 Shadow DOM 和 `prefers-reduced-motion`） | `src/runtime/startup-rail.ts`，由 `src/runtime/preload.ts` 调用 | 启动板不出现或提前消失；它不拦截点击、到时间必被撤下，页面加载后不再留下任何东西 |
+| `mask-image` 引用的图片：Chromium 不为 `file://` 页面绘制 `url(file://…)` 形式的遮罩，只认 data URL | Chromium 的行为 | `src/shared/css.ts` 的 `cssMaskUrl`（1 MiB 以内的图片内联为 data URL） | 遮罩读不出来时退回文件地址，该遮罩不显示（渐变遮罩、背景图不受影响） |
 | 应用菜单整体重建时调用 `Menu.setApplicationMenu` | `desktopApplicationMenu.ts` 的 `rebuildApplicationMenu` | `src/runtime/main.ts` 的 `wrapApplicationMenu` | 菜单入口消失 |
 | 托盘菜单整体重建时调用 `Tray.setContextMenu` | `desktopTray.ts` 的 `rebuildContextMenu` | `src/runtime/main.ts` 的 `wrapTrayMenu` | Windows 托盘入口消失 |
 | 快捷键录制状态的 IPC 通道 `zcode:set-shortcut-recording-active` | `packages/shared/src/channels.ts` 的 `SetShortcutRecordingActive` | `src/shared/protocol.ts`、`src/runtime/main.ts` 的 `observeZCodeIpc` | 录制快捷键期间 Canvas 快捷键不再让位 |
@@ -69,7 +74,7 @@
 - 通用界面可调透明度、毛玻璃模糊和图片亮度；分区玻璃可分别调侧栏、主区域、卡片、输入框的透明度，以及后三者的模糊；壁纸可调铺放、X/Y 位置（含居中）、模糊、压暗、缩放、饱和度、亮度、对比度和灰度。主题还可覆盖强调色、圆角、材质和智能配色。
 - 控件被其他条件挡住时就近说明原因，不静默失效：只有在任何窗口下都确定无效时才禁用（不透明时的毛玻璃模糊、拉伸且未缩放时的位置、没有壁纸时的图片调节）；依赖窗口尺寸的判断（某方向没有裁切余量）只提示不禁用。图片尺寸由渲染层按主进程给出的 file URL 自行测量，不新增 IPC。
 - 数值可直接输入，渲染层按显示单位解析并限制在范围内，主进程仍按白名单范围二次校验。单项恢复通过 `unset` 删除该项个人覆盖，让主题值重新生效，不写入默认值；位置只恢复被重置的轴。
-- 用户覆盖跨主题切换保留；恢复主题默认删除个人 `glass`（含分区）、`accent`、`radius`、`palette` 覆盖并保留壁纸选择。`config.accent` 覆盖主题强调色生成的 `primary`、`brand`、`ring`、`primary-foreground`，但用户 `config.colors` 中显式 token 优先。在外观中心应用智能配色会删除个人 `accent`，之后再选强调色仍会覆盖配色的主色。
+- 用户覆盖跨主题切换保留；恢复主题默认删除个人 `glass`（含分区）、`accent`、`radius`、`palette`、`decor`、`darkTier` 和 `startup.animation` 覆盖，保留壁纸选择和其他启动画面设置。`config.accent` 覆盖主题强调色生成的 `primary`、`brand`、`ring`、`primary-foreground`，但用户 `config.colors` 中显式 token 优先。在外观中心应用智能配色会删除个人 `accent`，之后再选强调色仍会覆盖配色的主色。
 - 新导入壁纸在个人配置尚无 `dim` 时设为 `0`，CLI 导入行为相同；既有配置不自动迁移。旧版非零遮罩会在常用图片亮度控制旁提示，可清除。外观中心和 `wallpaper import` 都经 `src/shared/wallpaper-store.ts` 写入壁纸库：同一套格式白名单、带内容摘要的平面文件名、拒绝写穿库内指向库外的链接，以及上述 `dim` 规则。
 - 入口位置与隐藏状态使用带命名空间的本地 UI 偏好，不混入外观配置；入口可直接拖动，菜单只提供隐藏/显示与重置位置。关闭浮层不撤销已提交外观。
 - 简单 / 高级模式也是本地 UI 偏好。简单模式只隐藏「主题细节」「分区玻璃」「壁纸细节」三组控件，不改变任何已保存的外观；默认是简单模式。
@@ -78,6 +83,16 @@
 - 有个人外观覆盖时，页脚上方出现保存条：「另存为」新建用户主题，「保存」写回当前用户主题（内置主题和「原生」只能另存为，`apply` 会覆盖内置主题），「丢弃」要点两次，删除全部个人外观覆盖（含壁纸选择）。保存后切到该主题并清空个人覆盖，修改从此归主题所有。渲染层只传主题名称，主进程生成 id、只写 Canvas 自有的 `themes/` 目录。保存逻辑在 `src/shared/save-theme.ts`，与 `zcode-canvas new` 共用；它与 `resolveLook` 共用同一套逐层合并（`mergeLayers`），保存前后生成的 CSS 语义相同，由测试对所有内置主题锁定。
 - 分区玻璃没单独设置的区域跟随整体「界面透明」「界面模糊」，拖动整体滑杆时这些区域的滑杆同步移动。区域的透明看不出效果时就近说明原因：侧栏（即窗口外框）不透明时其他区域只能透出侧栏颜色；主区域不会比它下面的侧栏更通透。
 - 使用分区玻璃的控件时（按住或键盘聚焦滑杆、指针停在该行上），给这个区域在 ZCode 里对应的界面描一圈强调色内描边：侧栏描窗口外框，其余区域描挂毛玻璃的那些背景类。松手约 1 秒后、移开或失焦、关闭面板时撤掉；整体控件不高亮。只靠 CSS：描边规则是常量，由 preload 用自己的一份 `insertCSS` 插入和移除，与预览和已提交的样式互不干扰；不查询宿主 DOM，不新增 IPC，不写配置、不广播。
+
+### 装饰的边界
+
+- 装饰（`decor`）使用白名单字段。`schema/theme.schema.json` 和运行时的字段语法必须一致，并用测试覆盖。主题装饰图片只能引用主题目录里的本地文件，个人装饰图片以 Canvas 配置目录为界。渲染和保存共用路径校验，连未选中的徽标也要检查。颜色按颜色语法校验，不能借 `vars` 指定图片或触发启动板。Canvas 不接受主题自带的样式表。
+- 网格、斜纹和水印画在伪元素上，对应容器用 `isolation: isolate` 把负层级的图案留在背景上方。波纹和柔光使用对话区背景图，按钮材质只改变可用主按钮的背景图。关闭装饰时撤下对应样式。系统开启「减少透明度」或「提高对比度」时，底纹、水印和按钮材质整体不画。开启「减少动画」时不画按钮动效，也不播放启动板。
+- 圆角分两层：跟随 Tailwind 变量的 `rounded-*` 由主题的 `vars` 缩放；ZCode 写死圆角的少数元素（输入框、气泡、分享卡片）由 `decor.corners` 按像素覆盖，不碰 `rounded-full` 的头像、开关和状态点。
+- 水印、底纹与正文叠在一起，所以墨色按模式的固定淡度调（亮色约 5%，暗色约 13%），不跟随主题强调色；文字对比度仍由配色一侧的检查负责，装饰不计入。
+- 外观中心的装饰控件只写与主题不同的值，调回主题的默认就删掉这项个人覆盖；主题没有的装饰不提供开关。个人覆盖跨主题切换保留，“恢复主题默认”和“丢弃”会一并删除 `decor` 和 `darkTier`；“另存为”把用到的图片复制进新主题。
+- 暗色档位（`darkTiers`）是主题自己声明的几套暗色 token 覆盖，在主题 `colors.dark` 之上、用户 `colors` 之下生效；另存为时把正在用的档位写进 `colors.dark`。亮色模式不受它影响。
+- 通知、提示音、菜单与标签页的重绘不在 Canvas 的范围内：它们要么挂在 `#root` 之外，要么需要改官方组件的结构。
 
 ### 桌宠的边界
 

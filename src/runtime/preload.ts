@@ -8,12 +8,15 @@ import { isMainWindowUrl } from "../shared/window.ts";
 import { mountOverlay } from "./overlay.ts";
 import { mountPet, type PetView } from "./pet.ts";
 import { createPreviewController } from "./preview-controller.ts";
+import { mountStartupRail } from "./startup-rail.ts";
 
 const isMainWindow = window === window.top && isMainWindowUrl(location.href);
 
 if (isMainWindow) {
   const log = (message: string) => { try { ipcRenderer.send(CHANNEL_PANEL_LOG, message); } catch { /* Old runtimes may lack this channel. */ } };
   let key: string | null = null;
+  // Playback is independent of stylesheet updates, including previews and other windows' edits.
+  const rail = mountStartupRail(log);
   const apply = (css: string) => {
     const nextKey = css ? webFrame.insertCSS(css) : null;
     if (key) webFrame.removeInsertedCSS(key);
@@ -35,15 +38,18 @@ if (isMainWindow) {
   try {
     // A payload from a newer runtime protocol (main upgraded on disk, ZCode not restarted) is
     // ignored: half-understood styling is worse than none until the next launch.
-    const css = decodeState(ipcRenderer.sendSync(CHANNEL_GET));
-    if (css !== null) preview.setBase(css);
+    const initial = decodeState(ipcRenderer.sendSync(CHANNEL_GET));
+    if (initial) {
+      preview.setBase(initial.css);
+      if (initial.rail) rail.show(initial.rail);
+    }
   } catch (error) {
     log(`initial CSS: ${String(error)}`);
   }
   ipcRenderer.on(CHANNEL_CSS, (_event, payload: unknown) => {
     try {
-      const css = decodeState(payload);
-      if (css !== null) preview.setBase(css);
+      const state = decodeState(payload);
+      if (state) preview.setBase(state.css);
     } catch (error) {
       log(`updated CSS: ${String(error)}`);
     }
@@ -54,7 +60,11 @@ if (isMainWindow) {
     try {
       overlay = mountOverlay({
         get: () => ipcRenderer.invoke(CHANNEL_PANEL_GET),
-        apply: (value) => ipcRenderer.invoke(CHANNEL_PANEL_APPLY, value),
+        apply: async (value) => {
+          const result = await ipcRenderer.invoke(CHANNEL_PANEL_APPLY, value);
+          if (value.startupAnimation !== undefined || value.enabled === false) rail.show(result?.rail);
+          return result;
+        },
         selectWallpaper: (id) => ipcRenderer.invoke(CHANNEL_PANEL_SELECT_WALLPAPER, id),
         pickWallpaper: () => ipcRenderer.invoke(CHANNEL_PANEL_PICK_WALLPAPER),
         saveTheme: (request) => ipcRenderer.invoke(CHANNEL_PANEL_SAVE_THEME, request),

@@ -58,8 +58,41 @@ its terrain kernel, vendored verbatim in `scripts/endfield/contour-kernel.js`.
 
 MIT License — Copyright (c) 2026 ymh0000123
 
-"Arknights: Endfield" and "ENDFIELD" belong to their respective owners; these themes are
-unofficial fan work and ship no official logo or artwork.
+"Arknights: Endfield" and "ENDFIELD" belong to their respective owners; `endfield-wuling` is
+unofficial fan work and ships no official logo or artwork. The `endfield` theme is different: see
+the next section.
+
+## dsh-theme-endfield-industries
+
+The `endfield` theme ("终末地工业 · 谷地黄") replaces the earlier contour-wallpaper version of it
+with the industries look of
+[dsh-theme-endfield-industries](https://github.com/Cyfarwydd/dsh-theme-endfield-industries), itself
+derived from dsh-theme-endfield: its palette and the two alternative dark tiers, the micro-round
+corner scale, and the re-implementation of its textures, watermark, brand mark, button material and
+button motion as Canvas's `decor` fields. `assets/endfield/` holds the plugin's artwork that
+`scripts/build-endfield.mjs` generates the theme's files from; it is not part of the npm package.
+
+The theme's code and palette are MIT — Copyright (c) 2026 ymh0000123, Copyright (c) 2026 Cyfarwydd.
+
+**The artwork is not covered by this project's MIT license.** These files are taken from the
+official Arknights: Endfield website (endfield.hypergryph.com), or traced from its logos:
+
+- `themes/endfield/texture-grid.svg` — the official grid texture
+- `themes/endfield/texture-wave.png`, `texture-wave-dark.png` (the same, with its palette inverted)
+  and `texture-band.png` — the official wave and tape-wave textures
+- `themes/endfield/button-texture.svg`, `button-texture-inverted.svg` — the official button material
+- `themes/endfield/emblem-en.svg`, `emblem-zh.svg`, `watermark-wordmark.svg`, `mark.svg` and
+  `logo.svg` — vector traces of the ENDFIELD / INDUSTRIES wordmark and emblems, and of the brand
+  mark shown on the new-task page
+
+Arknights: Endfield, ENDFIELD and INDUSTRIES are trademarks or copyrighted works of their
+respective owners. They are included only for non-commercial fan use; no rights to them are
+granted, and they may not be reused under the MIT license. The theme's SPDX expression is
+`MIT AND LicenseRef-Endfield-Artwork` for this reason. Everything else in the theme is original
+and MIT: the palette, the corner scale, the hatch and glow (drawn as CSS gradients), and the
+startup rail.
+
+Rights holders who want the artwork removed can open an issue.
 
 ## NieR:Automata / YoRHa
 

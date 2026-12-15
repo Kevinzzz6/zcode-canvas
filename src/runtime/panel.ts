@@ -8,7 +8,8 @@ import { basename, extname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildCss, isSafeCssValue } from "../shared/css.ts";
 import { GLASS_REGIONS, type GlassRegion, type GlassRegionSpec } from "../shared/glass.ts";
-import { listThemes, LOOK_KEYS, MATERIALS, readConfig, resolveLook, WALLPAPER_FITS, writeConfigAtomic, type CanvasConfig, type GlassSpec, type Material, type Mode, type ResolvedLook, type ThemeManifest, type WallpaperFit, type WallpaperLayer } from "../shared/look.ts";
+import { listThemes, LOOK_KEYS, MATERIALS, readConfig, resolveLook, STARTUP_ANIMATIONS, WALLPAPER_FITS, writeConfigAtomic, type CanvasConfig, type GlassSpec, type Material, type Mode, type ResolvedLook, type StartupAnimation, type ThemeEntry, type ThemeManifest, type WallpaperFit, type WallpaperLayer } from "../shared/look.ts";
+import type { DecorSpec } from "../shared/decor.ts";
 import { isPaletteColor, PALETTE_VARIANTS, type PaletteSpec, type PaletteVariant } from "../shared/palette.ts";
 import { desktopPetAvailability, parsePetPatch, type DesktopPetAvailability } from "../shared/pet.ts";
 import { positionAxes } from "../shared/position.ts";
@@ -138,7 +139,8 @@ export function readPanelData(home: string): PanelData {
       return [region, { opacity: !set("opacity"), blur: !set("blur") }];
     })) as PanelData["regionFollows"],
     overrides: {
-      theme: config.accent !== undefined || config.radius !== undefined || config.palette !== undefined || !!config.glass && Object.keys(config.glass).length > 0,
+      theme: config.accent !== undefined || config.radius !== undefined || config.palette !== undefined || config.decor !== undefined || config.darkTier !== undefined
+        || config.startup?.animation !== undefined || !!config.glass && Object.keys(config.glass).length > 0,
       wallpaper: !!config.wallpaper && WALLPAPER_CONTROL_KEYS.some((key) =>
         key in config.wallpaper! || !!config.wallpaper?.dark && key in config.wallpaper.dark || !!config.wallpaper?.light && key in config.wallpaper.light),
     },
@@ -186,7 +188,27 @@ export interface PanelInput {
   unset?: unknown;
   /** Desktop pet settings (shared/pet.ts parsePetPatch); merged into config.pet field by field. */
   pet?: unknown;
+  /** The theme's background texture: off, grid and hatching only, or everything it ships. */
+  texture?: unknown;
+  textureSidebar?: unknown;
+  /** The wordmark band across the main pane. */
+  watermark?: unknown;
+  watermarkStyle?: unknown;
+  /** The name of the emblem shown in the band's gap. */
+  watermarkEmblem?: unknown;
+  /** The material on the solid primary buttons. */
+  buttonTexture?: unknown;
+  buttonMotion?: unknown;
+  cardLine?: unknown;
+  corners?: unknown;
+  /** The brand mark above the new-task page's greeting. */
+  mark?: unknown;
+  /** The name of one of the theme's dark tiers; null goes back to the theme's own. */
+  darkTier?: unknown;
+  startupAnimation?: unknown;
 }
+
+type DecorSection = Exclude<keyof DecorSpec, "selection" | "caret">;
 
 /** Numeric wallpaper knobs and the ranges the panel may set them to. */
 const WALLPAPER_NUMBERS = {
@@ -214,6 +236,7 @@ const REGION_INPUT_KEYS = Object.keys(REGION_INPUTS) as RegionInput[];
 const PANEL_INPUT_KEYS = new Set([
   "enabled", "theme", "wallpaper", "fit", ...Object.keys(WALLPAPER_NUMBERS), ...REGION_INPUT_KEYS,
   "glassOpacity", "glassBlur", "material", "accent", "radius", "palette", "positionX", "positionY", "reset", "clearOverlay", "discard", "unset", "pet",
+  "texture", "textureSidebar", "watermark", "watermarkStyle", "watermarkEmblem", "buttonTexture", "buttonMotion", "cardLine", "corners", "mark", "darkTier", "startupAnimation",
 ]);
 const UNSET_KEYS = new Set(["glassOpacity", "glassBlur", "radius", "positionX", "positionY", ...Object.keys(WALLPAPER_NUMBERS), ...REGION_INPUT_KEYS]);
 
@@ -231,6 +254,47 @@ function withoutRegionFields(glass: GlassSpec, keys: readonly RegionInput[]): Gl
   const next: GlassSpec = { ...glass, regions };
   if (!Object.keys(regions).length) delete next.regions;
   return next;
+}
+
+/**
+ * Write one decor control into the config. `patch` holds the fields to set; `undefined` removes a
+ * personal override so the theme's value applies again; a section left empty disappears, and so does
+ * an empty decor. `null` for the whole section removes what the theme sets.
+ */
+function setDecor(config: CanvasConfig, section: DecorSection, patch: Record<string, unknown> | null): void {
+  const decor: Record<string, unknown> = { ...((config.decor as Record<string, unknown> | null | undefined) ?? {}) };
+  if (patch === null) decor[section] = null;
+  else {
+    const own = decor[section];
+    const next: Record<string, unknown> = own && typeof own === "object" ? { ...own } : {};
+    for (const [field, value] of Object.entries(patch)) {
+      if (value === undefined) delete next[field];
+      else next[field] = value;
+    }
+    if (Object.keys(next).length) decor[section] = next;
+    else delete decor[section];
+  }
+  if (Object.keys(decor).length) config.decor = decor as DecorSpec;
+  else delete config.decor;
+}
+
+function clearStartupAnimation(config: CanvasConfig): void {
+  if (!config.startup) return;
+  const { animation: _animation, ...rest } = config.startup;
+  if (Object.keys(rest).length) config.startup = rest;
+  else delete config.startup;
+}
+
+function onOff(raw: unknown, label: string): boolean {
+  if (typeof raw !== "boolean") throw new Error(`invalid ${label}`);
+  return raw;
+}
+
+/** What the theme alone gives the decor controls, so a control set back to it drops its override. */
+function themeDefaults(config: CanvasConfig, home: string) {
+  const theme = config.theme ? listThemes(home).find((entry) => entry.id === config.theme) ?? null : null;
+  const look = resolveLook({ theme: config.theme }, theme, home);
+  return { theme, decor: look.decor, tiers: look.darkTiers, tier: look.darkTier, animation: look.startup.animation };
 }
 
 function parsePalette(raw: unknown): PaletteSpec {
@@ -324,6 +388,9 @@ export function applyPanelInput(config: CanvasConfig, input: PanelInput, home: s
       delete next.radius;
       delete next.glass;
       delete next.palette;
+      delete next.decor;
+      delete next.darkTier;
+      clearStartupAnimation(next);
     } else if (input.reset === "wallpaper") {
       const wallpaper = withoutWallpaperControls(next.wallpaper);
       if (wallpaper === undefined) delete next.wallpaper;
@@ -414,6 +481,97 @@ export function applyPanelInput(config: CanvasConfig, input: PanelInput, home: s
     else throw new Error("invalid accent");
   }
   if (input.radius !== undefined) next.radius = panelNumber(input.radius, 0, 4, "radius");
+  const decorKeys = ["texture", "textureSidebar", "watermark", "watermarkStyle", "watermarkEmblem", "buttonTexture", "buttonMotion", "cardLine", "corners", "mark", "darkTier", "startupAnimation"] as const;
+  if (decorKeys.some((key) => input[key] !== undefined)) {
+    const defaults = themeDefaults(next, home);
+    const texture = defaults.decor.texture;
+    const watermark = defaults.decor.watermark;
+    const buttons = defaults.decor.buttons;
+    if (input.texture !== undefined) {
+      if (input.texture === null) setDecor(next, "texture", null);
+      else {
+        if (input.texture !== "light" && input.texture !== "full" || !texture) throw new Error("invalid texture request");
+        // Back to the theme's own level is no override at all.
+        setDecor(next, "texture", { level: input.texture === texture.level ? undefined : input.texture });
+      }
+    }
+    if (input.textureSidebar !== undefined) {
+      const value = onOff(input.textureSidebar, "textureSidebar request");
+      if (!texture) throw new Error("invalid textureSidebar request");
+      setDecor(next, "texture", { sidebar: value === texture.sidebar ? undefined : value });
+    }
+    if (input.watermark !== undefined) {
+      const value = onOff(input.watermark, "watermark request");
+      if (!watermark || (!watermark.wordmark && !watermark.emblem)) throw new Error("invalid watermark request");
+      setDecor(next, "watermark", { enabled: value === watermark.enabled ? undefined : value });
+    }
+    if (input.watermarkStyle !== undefined) {
+      if (input.watermarkStyle === null) setDecor(next, "watermark", { style: undefined });
+      else {
+        if ((input.watermarkStyle !== "solid" && input.watermarkStyle !== "hatch") || !watermark) throw new Error("invalid watermarkStyle request");
+        setDecor(next, "watermark", { style: input.watermarkStyle === watermark.style ? undefined : input.watermarkStyle });
+      }
+    }
+    if (input.watermarkEmblem !== undefined) {
+      if (input.watermarkEmblem === null) setDecor(next, "watermark", { emblem: undefined });
+      else {
+        const name = input.watermarkEmblem;
+        if (typeof name !== "string" || !watermark?.emblems.includes(name)) throw new Error("invalid watermarkEmblem request");
+        // The theme's emblem is the first name unless it says otherwise.
+        const own = defaults.theme?.manifest.decor?.watermark?.emblem;
+        setDecor(next, "watermark", { emblem: name === (typeof own === "string" ? own : watermark.emblems[0]) ? undefined : name });
+      }
+    }
+    if (input.buttonTexture !== undefined) {
+      const value = onOff(input.buttonTexture, "buttonTexture request");
+      if (!buttons?.texture) throw new Error("invalid buttonTexture request");
+      setDecor(next, "buttons", { texture: value ? undefined : null });
+    }
+    if (input.buttonMotion !== undefined) {
+      const value = onOff(input.buttonMotion, "buttonMotion request");
+      if (!buttons) throw new Error("invalid buttonMotion request");
+      setDecor(next, "buttons", { motion: value === buttons.motion ? undefined : value });
+    }
+    if (input.mark !== undefined) {
+      const value = onOff(input.mark, "mark request");
+      if (!defaults.decor.mark) throw new Error("invalid mark request");
+      if (value) {
+        const decor: Record<string, unknown> = { ...(next.decor as Record<string, unknown> | undefined ?? {}) };
+        delete decor.mark;
+        if (Object.keys(decor).length) next.decor = decor as DecorSpec;
+        else delete next.decor;
+      } else setDecor(next, "mark", null);
+    }
+    // Decorations the theme can only switch off: "on" is the theme's own again.
+    const plain = (key: "cardLine" | "corners", label: string) => {
+      if (input[key] === undefined) return;
+      const value = onOff(input[key], `${label} request`);
+      if (!defaults.decor[key]) throw new Error(`invalid ${label} request`);
+      if (value) {
+        const decor: Record<string, unknown> = { ...(next.decor as Record<string, unknown> | undefined ?? {}) };
+        delete decor[key];
+        if (Object.keys(decor).length) next.decor = decor as DecorSpec;
+        else delete next.decor;
+      } else setDecor(next, key, null);
+    };
+    plain("cardLine", "cardLine");
+    plain("corners", "corners");
+    if (input.darkTier !== undefined) {
+      if (input.darkTier === null) delete next.darkTier;
+      else {
+        if (typeof input.darkTier !== "string" || !defaults.tiers.includes(input.darkTier)) throw new Error("invalid darkTier request");
+        if (input.darkTier === defaults.tier) delete next.darkTier;
+        else next.darkTier = input.darkTier;
+      }
+    }
+    if (input.startupAnimation !== undefined) {
+      if (input.startupAnimation === null || input.startupAnimation === defaults.animation) clearStartupAnimation(next);
+      else {
+        if (!STARTUP_ANIMATIONS.includes(input.startupAnimation as StartupAnimation)) throw new Error("invalid startupAnimation request");
+        next.startup = { ...next.startup, animation: input.startupAnimation as StartupAnimation };
+      }
+    }
+  }
   if (input.pet !== undefined) next.pet = { ...(next.pet ?? {}), ...parsePetPatch(input.pet) };
   return next;
 }
@@ -466,18 +624,24 @@ export function registerPanelHandlers({ home, ipc, log, pickWallpaperFile, reloa
 
   register(CHANNEL_PANEL_GET, () => readPanelData(home));
 
+  const render = (config: CanvasConfig) => {
+    const theme = config.theme ? listThemes(home).find((entry) => entry.id === config.theme) ?? null : null;
+    return buildCss(resolveLook(config, theme, home));
+  };
+
   register(CHANNEL_PANEL_APPLY, (_event, value) => {
-    const config = applyPanelInput(readConfig(home), value as PanelInput, home);
+    const input = value as PanelInput;
+    const config = applyPanelInput(readConfig(home), input, home);
+    // Only an explicit selection previews the animation, and only in the requesting window.
+    const rail = input.startupAnimation === "rail" && config.enabled !== false ? render(config).rail : undefined;
     writeConfigAtomic(home, config);
     reload();
-    return { ok: true };
+    return { ok: true, ...(rail && { rail }) };
   });
 
   register(CHANNEL_PANEL_PREVIEW, (_event, value) => {
     const config = applyPanelInput(readConfig(home), value as PanelInput, home);
-    if (config.enabled === false) return { css: "" };
-    const theme = config.theme ? listThemes(home).find((entry) => entry.id === config.theme) ?? null : null;
-    return { css: buildCss(resolveLook(config, theme, home)).css };
+    return { css: config.enabled === false ? "" : render(config).css };
   });
 
   register(CHANNEL_PANEL_PICK_WALLPAPER, async () => {

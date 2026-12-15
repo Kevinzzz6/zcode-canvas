@@ -187,7 +187,7 @@ npm install && npm run build && npm link
 <td width="50%"><img src="docs/images/theme-endfield-light.webp" alt="终末地 · 谷地黄，亮色"></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="docs/images/nameplate-endfield.svg" alt="02 · 终末地 · 谷地黄主题与配色" width="480"><br><sub>谷地黄强调色、等高线地形壁纸、全直角。暗色是墨黑底，亮色是奶油纸底。</sub></td>
+<td colspan="2" align="center"><img src="docs/images/nameplate-endfield.svg" alt="02 · 终末地 · 谷地黄主题与配色" width="480"><br><sub>谷地黄强调色、细网格与斜纹底纹、微圆角。暗色是墨黑底，亮色是奶油纸底；新任务页带品牌标，对话页底部有 ENDFIELD / INDUSTRIES 水印。</sub></td>
 </tr>
 <tr>
 <td><img src="docs/images/theme-endfield-wuling-dark.webp" alt="终末地 · 武陵青，暗色"></td>
@@ -201,7 +201,7 @@ npm install && npm run build && npm link
 
 <img src="docs/images/splash-endfield.webp" alt="终末地主题的启动画面：墨黑底上的 END FIELD 字标" width="100%">
 
-<p align="center"><sub>主题也能换掉启动画面。样式在首帧之前注入，不会先闪一下官方画面。</sub></p>
+<p align="center"><sub>主题也能换掉启动画面。样式在首帧之前注入，不会先闪一下官方画面。终末地 · 谷地黄用的是进度条启动板：左侧一条谷地黄进度条填满后横扫淡出。<br>上面两张终末地 · 谷地黄的截图是它换成工业风之前的样子，新外观的截图要等 Windows / macOS 沙箱里重拍。</sub></p>
 
 <details>
 <summary>全部内置主题</summary>
@@ -210,8 +210,8 @@ npm install && npm run build && npm link
 
 | id | 名称 | 说明 |
 |---|---|---|
-| `endfield` | 终末地 · 谷地黄 | 改编自 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield) |
-| `endfield-wuling` | 终末地 · 武陵青 | 同上，青色版本 |
+| `endfield` | 终末地工业 · 谷地黄 | 改编自 [dsh-theme-endfield-industries](https://github.com/Cyfarwydd/dsh-theme-endfield-industries)（源自 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)）。三档暗色，工业底纹、按钮材质与动效、水印、品牌标；美术素材不属于 MIT，见 [NOTICE.md](NOTICE.md) |
+| `endfield-wuling` | 终末地 · 武陵青 | 同一设计的青色版本，保留等高线地形壁纸，改编自 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield) |
 | `yorha` | 尼尔 · 寄叶 | 仿 NieR:Automata 系统设置界面，带寄叶徽标水印和游戏开机画面；非官方同人作品，徽标不属于 MIT，见 [NOTICE.md](NOTICE.md) |
 | `sakura` | 樱 | 樱粉渐变，粉色强调 |
 | `aurora` | 极光 | 深蓝夜空与极光渐变壁纸，青色强调，适合暗色 |
@@ -353,6 +353,8 @@ zcode-canvas set radius 0                         # 全直角
 zcode-canvas set palette.seed "#5eead4"           # 智能配色：从一个颜色生成整套界面颜色
 zcode-canvas set palette.variant oled             # natural | vivid | soft | oled | contrast
 zcode-canvas set glass.regions.input.opacity 0.9  # 只让输入框更不透明，其余跟随 glass.opacity
+zcode-canvas set darkTier 微暖工业灰             # 主题声明了暗色档位时，切换其中一档
+zcode-canvas set decor.watermark on            # 主题自带的水印、底纹、按钮材质等装饰，on | off
 zcode-canvas unset wallpaper                      # 删除一项或一组设置，回到主题默认值
 zcode-canvas new <id>                             # 把当前外观存成新主题
 zcode-canvas open                                 # 打开外观中心；ZCode 没运行时打开配置目录
@@ -362,7 +364,7 @@ zcode-canvas set pet.desktop true                 # 桌宠桌面模式：全局�
 zcode-canvas help                                 # 所有命令和可设置的键
 ```
 
-所有设置都存在 `~/.zcode-canvas/config.json`，直接编辑也可以，保存后立即生效。个人设置会叠加在主题之上：比如 `accent` 会覆盖主题的强调色，在 `colors` 里显式写出的 token 优先级最高。
+所有设置都存在 `~/.zcode-canvas/config.json`，直接编辑也可以，保存后立即生效。个人设置会叠加在主题之上：比如 `accent` 会覆盖主题的强调色，在 `colors` 里显式写出的 token 优先级最高。主题可以自带装饰（`decor`：底纹、水印、品牌标、按钮材质与动效）和几档暗色配色（`darkTiers`），外观中心里都有对应的开关，写法见 [主题格式](docs/theme-format.md)。
 
 ## 更新与卸载
 
@@ -463,7 +465,7 @@ npm run build
 - `scripts/sandbox.mjs` 会启动一份官方 ZCode 的副本，身份和数据目录完全隔离；配合 `scripts/cdp.mjs` 可以截图验证，不会碰到你正在用的 ZCode。这两个脚本目前只支持 Windows，仅供开发使用，Canvas 本身不使用 CDP。
 - `node scripts/runtime-smoke.mjs` 会在隔离的 Electron 实例里验证多窗口同步、辅助窗口排除和 IPC 越界拒绝，不打开调试端口。
 - `node scripts/overlay-smoke.mjs` 会在开发沙箱里验证真实外观中心的点选、预览与提交、失败恢复、入口拖动与隐藏等行为，并保存截图。它只接受明确指定的沙箱目录，临时改动的配置会在结束时还原。
-- `endfield` 两套主题的壁纸和启动字标由 `npm run build:endfield` 生成，生成结果已经提交。只有想换地形（`--seed <n>`）或改排版时才需要重新运行。
+- `endfield` 的底纹、水印、品牌标、按钮材质和启动字标，以及 `endfield-wuling` 的壁纸和启动字标，由 `npm run build:endfield` 生成，生成结果已经提交。只有想换地形（`--seed <n>`）或改排版时才需要重新运行；它会校验所用官方素材的哈希。
 - `yorha` 主题的壁纸和启动画面由 `npm run build:yorha` 生成，生成结果已经提交。加 `-- --no-emblem` 会生成不带徽标的版本。
 
 </details>
@@ -479,7 +481,7 @@ npm run build
 [zcode-miku-theme](https://github.com/foambai/zcode-miku-theme)、
 [dream-work-theme](https://github.com/xxxhh336/dream-work-theme)。
 
-`endfield` 主题改编自 DSH 主题 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)（MIT），详见 [NOTICE.md](NOTICE.md)。
+`endfield` 两套主题改编自 DSH 主题 [dsh-theme-endfield-industries](https://github.com/Cyfarwydd/dsh-theme-endfield-industries) 及其上游 [dsh-theme-endfield](https://github.com/ymh0000123/dsh-theme-endfield)（MIT）。终末地 · 谷地黄里的官方纹理和字标不属于 MIT，详见 [NOTICE.md](NOTICE.md)。
 
 桌宠的形象、气泡、台词和音效来自 [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget) 及其上游 [DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)（MIT），详见 [NOTICE.md](NOTICE.md)。
 

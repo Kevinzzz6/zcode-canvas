@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative } from "node:path";
 import { ACCENT_TOKENS, contrastForeground } from "./css.ts";
+import { mapDecorFiles } from "./decor.ts";
 import {
   FORMAT_VERSION,
   listThemes,
@@ -56,6 +57,9 @@ export function flattenLook(config: CanvasConfig, theme: ThemeEntry | null, home
   if (wallpaper) look.wallpaper = wallpaper as WallpaperLayer;
   if (Object.keys(merged.glass).length) look.glass = merged.glass;
   if (Object.keys(merged.startup).length) look.startup = merged.startup;
+  // The selected tier is baked into the colors below. The alternatives stay available.
+  if (merged.decor && Object.keys(merged.decor).length) look.decor = merged.decor;
+  if (Object.keys(merged.darkTiers).length) look.darkTiers = merged.darkTiers;
 
   // Colors: whatever the two layers produce, minus what the flattened palette already generates.
   const target = resolveLook(config, theme, home).colors;
@@ -125,6 +129,12 @@ export function writeTheme(home: string, id: string, meta: ThemeMeta, look: Look
       manifest.wallpaper = wallpaper;
     }
     if (look.startup?.logo) manifest.startup = { ...look.startup, logo: place(look.startup.logo, "logo") };
+    if (look.decor) {
+      manifest.decor = mapDecorFiles(look.decor, (file, stem) => {
+        if (!file) throw new Error(`找不到主题用到的装饰图片，或图片路径不合法: ${stem}`);
+        return place(file, stem)!;
+      });
+    }
     const file = join(staging, "theme.json");
     if (replace && existsSync(file)) copyFileSync(file, `${file}.bak`);
     writeFileSync(`${file}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`);
