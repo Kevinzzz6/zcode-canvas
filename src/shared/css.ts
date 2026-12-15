@@ -43,7 +43,7 @@ const SURFACES: ReadonlyArray<readonly [token: string, region: GlassRegion]> = [
 ];
 
 /** Color token names: "sidebar" or "--color-sidebar". Mirrors colorTokens in theme.schema.json. */
-const COLOR_TOKEN = /^(--color-)?[a-z0-9][a-z0-9-]*$/;
+export const COLOR_TOKEN = /^(--color-)?[a-z0-9][a-z0-9-]*$/;
 
 /** The coding-plan purchase page: the only full-screen surface ZCode overlays from inside #root
  *  instead of portaling to <body>. Left alone it would inherit the glass tokens and show the
