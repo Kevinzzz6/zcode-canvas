@@ -16,6 +16,49 @@ function run(home: string, ...args: string[]) {
   return spawnSync(process.execPath, ["--import", "tsx", cli, ...args], { env: { ...process.env, ZCODE_CANVAS_HOME: home }, encoding: "utf8" });
 }
 
+test("set without a value fails before changing the config", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "zc-cli-set-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = join(home, "config.json");
+  const original = JSON.stringify({ accent: "#112233", decor: { buttons: { motion: false } }, darkTier: "微暖" });
+  writeFileSync(file, original);
+  for (const key of ["accent", "decor.buttons.motion", "darkTier"]) {
+    const result = run(home, "set", key);
+    assert.equal(result.status, 1, key);
+    assert.match(result.stderr, /用法: zcode-canvas set <键> <值>/);
+    assert.equal(readFileSync(file, "utf8"), original);
+  }
+});
+
+test("unset refuses invalid decor paths before writing any part of the config", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "zc-cli-unset-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = join(home, "config.json");
+  const original = JSON.stringify({ decor: { buttons: { motion: false }, mark: null } });
+  writeFileSync(file, original);
+  for (const key of ["decor.buttons.motion.extra", "decor.buttons.unknown", "decor.mark.", "decor.unknown"]) {
+    const result = run(home, "unset", key);
+    assert.equal(result.status, 1, key);
+    assert.match(result.stderr, /未知的键/);
+    assert.equal(readFileSync(file, "utf8"), original);
+  }
+  assert.equal(run(home, "unset", "decor.buttons").status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).decor, { mark: null });
+});
+
+test("restoring the theme's button texture keeps motion overrides and prunes empty sections", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "zc-cli-buttons-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = join(home, "config.json");
+  for (const buttons of [{ motion: false }, {}]) {
+    writeFileSync(file, JSON.stringify({ decor: { buttons } }));
+    assert.equal(run(home, "set", "decor.buttons.texture", "off").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).decor, { buttons: { ...buttons, texture: null } });
+    assert.equal(run(home, "set", "decor.buttons.texture", "on").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).decor, "motion" in buttons ? { buttons } : undefined);
+  }
+});
+
 test("the CLI sets and clears the pet's desktop mode with the same checks as the panel", () => {
   const home = mkdtempSync(join(tmpdir(), "zc-cli-pet-"));
   const config = () => JSON.parse(readFileSync(join(home, "config.json"), "utf8")) as { pet?: Record<string, unknown> };

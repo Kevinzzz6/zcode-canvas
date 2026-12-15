@@ -3,15 +3,21 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { buildSync } from "esbuild";
 import { watchHome } from "../src/runtime/watch.ts";
-import { decodeState, encodeState, PROTOCOL_VERSION } from "../src/shared/protocol.ts";
+import { CHANNEL_CSS, decodeState, encodeState, PROTOCOL_VERSION } from "../src/shared/protocol.ts";
 
 test("the IPC codec round-trips the current protocol and tolerates its own past", () => {
   assert.deepEqual(encodeState("body { color: red }"), { v: PROTOCOL_VERSION, css: "body { color: red }" });
-  assert.equal(decodeState(encodeState("body { color: red }")), "body { color: red }");
+  assert.equal(decodeState(encodeState("body { color: red }"))?.css, "body { color: red }");
+  const rail = { accent: "#123456", background: "#101110", logo: "file:///theme/logo.svg" };
+  assert.deepEqual(decodeState(encodeState("css", rail))?.rail, rail);
   // A main process from before payloads were versioned sent a bare string.
-  assert.equal(decodeState("body { color: red }"), "body { color: red }");
-  assert.equal(decodeState(""), "");
+  assert.equal(decodeState("body { color: red }")?.css, "body { color: red }");
+  assert.equal(decodeState("")?.css, "");
+  assert.equal(decodeState("html { --zc-rail-fill: 1; }")?.rail, undefined);
 });
 
 test("payloads from an incompatible newer protocol are ignored, not half-applied", () => {
@@ -19,6 +25,57 @@ test("payloads from an incompatible newer protocol are ignored, not half-applied
   assert.equal(decodeState({ css: "missing version" }), null);
   assert.equal(decodeState(null), null);
   assert.equal(decodeState(42), null);
+});
+
+test("session preload waits for the document root and only the initial message can start a rail", () => {
+  const script = buildSync({
+    entryPoints: [fileURLToPath(new URL("../src/runtime/preload.ts", import.meta.url))],
+    bundle: true, platform: "browser", format: "cjs", external: ["electron"], write: false,
+  }).outputFiles[0]!.text;
+  const local = "file:///theme/logo.svg?v=42";
+  for (const logo of [local, "https://example.invalid/x", "file://server/share/logo.svg", "file:////server/share/logo.svg", null]) {
+    const images: string[] = [];
+    const rail = logo ? { accent: "#123456", background: "#101110", logo } : undefined;
+    const css = "html { --zc-rail-fill: 1; --zc-rail-logo: https://example.invalid/x; }";
+    let ready: (() => void) | undefined;
+    let finish: (() => void) | undefined;
+    let update: (event: unknown, payload: unknown) => void;
+    let plays = 0;
+    const ipcRenderer = {
+      sendSync: () => encodeState(css, rail),
+      on(channel: string, fn: typeof update) { if (channel === CHANNEL_CSS) update = fn; },
+      send() {}, invoke: async () => null,
+    };
+    const document = {
+      readyState: "loading", addEventListener() {},
+      documentElement: null as null | { append(): void },
+      createElement: () => ({
+        style: {}, append() {}, remove() {}, attachShadow: () => ({ append() {} }),
+        set src(value: string) { images.push(value); },
+      }),
+    };
+    const window = {};
+    runInNewContext(script, {
+      require: () => ({ ipcRenderer, webFrame: { insertCSS() {}, removeInsertedCSS() {} } }),
+      window: Object.assign(window, { top: window }), location: { href: "file:///out/renderer/index.html" },
+      document, URL, performance, innerWidth: 1000, matchMedia: () => ({ matches: false }),
+      MutationObserver: class {
+        constructor(cb: () => void) { ready = cb; }
+        observe() {}
+        disconnect() { ready = undefined; }
+      },
+      setTimeout(cb: () => void) { finish = cb; }, clearTimeout() {}, requestAnimationFrame() {}, cancelAnimationFrame() {},
+    });
+    assert.equal(plays, 0);
+    document.documentElement = { append() { plays++; } };
+    ready?.();
+    assert.equal(ready, undefined);
+    assert.equal(plays, rail ? 1 : 0);
+    assert.deepEqual(images, logo === local ? [local] : []);
+    finish?.();
+    update!(null, encodeState(css + "html { --color-primary: red }", { accent: "red", background: "black", logo: local }));
+    assert.equal(plays, rail ? 1 : 0, "a CSS broadcast cannot replay the rail");
+  }
 });
 
 test("watchHome debounces edits into one reload and skips the runtime's own log", async () => {

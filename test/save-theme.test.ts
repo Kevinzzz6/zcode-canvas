@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { themeSchemaProblems } from "../src/cli/schema.ts";
 import { buildCss } from "../src/shared/css.ts";
 import { listThemes, loadLook, readConfig, resolveLook, writeConfigAtomic, type CanvasConfig, type ThemeEntry } from "../src/shared/look.ts";
-import { flattenLook, saveLookAsTheme } from "../src/shared/save-theme.ts";
+import { flattenLook, saveLookAsTheme, writeTheme } from "../src/shared/save-theme.ts";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const packagedThemes = join(packageRoot, "themes");
@@ -57,11 +57,30 @@ test("a flattened look renders exactly like the theme with its personal override
   for (const theme of themes) {
     for (const [label, config] of Object.entries(OVERRIDES)) {
       const flat = flattenLook(config, theme, home);
-      const single: ThemeEntry = { id: "flat", dir: home, builtin: false, manifest: { name: "flat", ...flat } };
+      // A flattened look still holds absolute source paths. Only the written theme has local refs.
+      writeTheme(home, "flat", { name: "flat" }, flat, true);
+      const single = listThemes(home).find((theme) => theme.id === "flat")!;
       assert.equal(cssOf({}, single, home), cssOf(config, theme, home), `${theme?.id ?? "no theme"} + ${label}`);
-      assert.deepEqual(themeSchemaProblems(packageRoot, { format: 1, ...single.manifest }), [], `${theme?.id ?? "no theme"} + ${label} is a valid theme`);
+      assert.deepEqual(themeSchemaProblems(packageRoot, single.manifest), [], `${theme?.id ?? "no theme"} + ${label} is a valid theme`);
     }
   }
+});
+
+test("saving a rail keeps the valid tier color when another spelling of the token is rejected", () => {
+  const home = makeHome();
+  const theme: ThemeEntry = { id: "base", builtin: false, dir: home, manifest: {
+    name: "Base", darkTier: "warm", darkTiers: { warm: { primary: "#112233", card: "url(bad)" } },
+    startup: { animation: "rail" },
+  } };
+  const config = { colors: { dark: { "--color-primary": "red;}" } } };
+  const before = buildCss(resolveLook(config, theme, home));
+  assert.equal(before.rail?.accent, "#112233");
+  assert.match(before.warnings.join("\n"), /darkTiers\."warm"\.card/);
+  const saved = { ...theme, manifest: { name: "Saved", ...flattenLook(config, theme, home) } };
+  assert.deepEqual(themeSchemaProblems(packageRoot, saved.manifest), []);
+  const after = buildCss(resolveLook({}, saved, home));
+  assert.deepEqual(after.rail, before.rail);
+  assert.deepEqual(after.warnings, []);
 });
 
 test("a flattened palette stays a palette instead of fifty spelled-out colors", () => {

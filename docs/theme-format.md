@@ -189,12 +189,12 @@ my-theme/
 
 最终外观由两层叠成：先是主题，再是用户的 `~/.zcode-canvas/config.json`（`zcode-canvas set` 写的就是它）。
 
-- 用户配置**逐字段**覆盖主题，例如只设 `glass.blur` 不会影响主题的 `glass.opacity`。外观中心“恢复主题默认”会删除个人 `glass`、`accent`、`radius`、`palette` 覆盖并保留壁纸选择。
+- 用户配置**逐字段**覆盖主题，例如只设 `glass.blur` 不会影响主题的 `glass.opacity`。外观中心“恢复主题默认”会删除个人 `glass`、`accent`、`radius`、`palette`、`decor`、`darkTier` 和 `startup.animation` 覆盖，保留壁纸选择以及启动画面的背景、徽标和尺寸。
 - 写 `null` 表示去掉主题设置的这一项，例如 `"wallpaper": null`、`"radius": null`、`"accent": null`。
 - `wallpaper` 和 `vars` 都遵循同一条"按模式细化"规则：顶层字段对两种模式生效，`dark` / `light` 里的字段只对该模式生效，并覆盖顶层；某个模式写 `null` 表示只在该模式下去掉。
 - 主题 `accent` 和主题 `colors` 同时出现时，`colors` 里显式写的 token 优先，`accent` 只补空缺。用户 `config.accent` 会覆盖主题提供的 `primary`、`brand`、`ring` 和 `primary-foreground`（包括主题 `colors` 中的显式值）；用户 `config.colors` 中显式写的 token 仍优先。
 - `palette` 生成的 token 放在它所在的那一层：用户配置里的 `palette` 会覆盖主题 `colors` 里的同名 token（即“给主题换一套配色”），主题自己的 `colors` 则在主题 `palette` 之上细化。`palette` 生成的主色同样会被用户 `config.accent` 覆盖。用户配置写 `"palette": null` 会去掉主题的智能配色。
-- `darkTiers` 只是主题声明“有哪几档”，不参与合并；用户配置里的 `darkTier` 选其中一档，档位里的 token 盖在主题 `colors.dark` 上面，用户 `colors` 里的同名 token 仍然优先。写了主题没有声明的档位时忽略并警告。
+- `darkTiers` 只是主题声明“有哪几档”，不参与合并；用户配置里的 `darkTier` 选其中一档，档位里的 token 盖在主题 `colors.dark` 上面，个人智能配色、强调色和 `colors` 仍按上述规则优先。没有对应档位时沿用主题原有的暗色配色。
 - `decor` 按小节、按字段合并：只设 `decor.watermark.enabled` 不会影响主题的水印图片。某一小节写 `null` 表示去掉主题的这一项（如 `"mark": null`），`"decor": null` 去掉全部装饰。按模式的图片或颜色同理：只写 `dark` 只覆盖暗色模式。
 - `glass.regions` 按区域、按字段合并：用户只设 `regions.main.blur` 不会影响主题的 `regions.main.opacity`。
 
@@ -311,7 +311,7 @@ ZCode 在首帧之后才给页面加上亮色 / 暗色的 class，启动画面�
 - `wallpaper.position`：方位词、长度、百分比和 `calc()`；
 - `vars` 的值最宽松：还允许引号（字体栈）和 `var()` 引用，但函数白名单相同。
 
-所有值都不能包含 `;` `{` `}` `<` `>` `@`、反斜杠、引号（`vars` 除外）或控制字符，函数名用小写；函数调用只允许白名单里的名字。因此 `ur\6c(...)`、`image-set(...)` 这类绕过写法和 `url()` 一样会被拒绝。不合规的项被忽略，并在 `~/.zcode-canvas/runtime.log` 里记录警告。`colors` 的键只接受颜色 token 名。图片只能通过 `wallpaper.image`（含 `wallpaper.dark.image` / `wallpaper.light.image`）、`startup.logo` 和 `decor` 的图片字段引用扩展名为 `.png` `.jpg` `.jpeg` `.webp` `.gif` `.svg` `.avif` 的本地文件，主题无法加载远程资源。Canvas 不接受任意 CSS；需要新的界面能力时，会以白名单字段的形式加入格式。
+所有值都不能包含 `;` `{` `}` `<` `>` `@`、反斜杠、引号（`vars` 除外）或控制字符，函数名用小写；函数调用只允许白名单里的名字。因此 `ur\6c(...)`、`image-set(...)` 这类绕过写法和 `url()` 一样会被拒绝。不合规的项被忽略，并在 `~/.zcode-canvas/runtime.log` 里记录警告。`colors` 的键只接受颜色 token 名。图片用 `wallpaper.image`（含按模式设置的图片）、`startup.logo` 和 `decor` 的图片字段指定。装饰和进度条启动板只支持扩展名为 `.png` `.jpg` `.jpeg` `.webp` `.gif` `.svg` `.avif` 的本地文件。原有启动画面仍兼容本地 ICO 和 BMP 徽标。主题不能加载远程资源。Canvas 不接受任意 CSS；需要新的界面能力时，会以白名单字段的形式加入格式。
 
 `zcode-canvas use` 和 `themes` 还会按同一份 schema 对 `theme.json` 做完整结构校验（嵌套字段的类型、枚举、未知键），不合格的主题无法启用；运行时则保持宽容，只记录警告，保证 ZCode 总能启动。
 
@@ -344,6 +344,7 @@ zcode-canvas unset decor                      # 去掉全部个人覆盖，回�
 
 `decor` 让主题在配色和壁纸之外再加一层“材质”。每一项都是可选的，规则如下：
 
+- 装饰图片使用相对路径，子目录用 `/` 分隔。主题图片必须位于主题目录内，个人配置指定的图片必须位于 Canvas 配置目录内。绝对路径、`..` 路径段和指向目录外的链接均无效。遇到无效或缺失的图片，渲染时跳过并记录警告。保存主题前需要修正或移除这类引用，包括未选中的徽标。
 - **挂在哪儿**：底纹画在整个对话区上，开了 `texture.sidebar` 时侧栏也有网格和斜纹带；水印只在已有对话的页面上（新任务页不画），品牌标画在新任务页的问候语上方，按钮材质只给实心主按钮，动效给主按钮、提问 / 批准卡片的按钮和会话行。菜单、对话框、通知不受影响。
 - **遮罩用的图片**（`grid`、`wordmark`、`emblems`、按钮材质）用的是图片的不透明度，所以SVG / PNG 里要用透明度画深浅，不能用“白色画在黑底上”。
 - **圆角**：`corners` 只管 ZCode 写死圆角的那几样（输入框、你的消息气泡、分享卡片），其余圆角仍走 `radius` 和 `vars` 里的 `--radius-*`。
@@ -351,4 +352,4 @@ zcode-canvas unset decor                      # 去掉全部个人覆盖，回�
 - **墨色**：底纹和水印用正文颜色的一个淡度，不跟随强调色，这样换配色、换暗色档位后依然只是隐约可见。
 - **系统设置**：开启「减少透明度」或「提高对比度」时纹理、水印和按钮材质不画；开启「减少动画」时动效和进度条启动板不播。
 
-`startup.animation` 的 `rail` 是一个进度条启动板：左侧一条竖向进度条从上往下填满，旁边显示百分比，随后一道强调色横扫、淡出。它由 Canvas 自己画（ZCode 的启动画面约 1 秒后就会被撤下，做不了这么长的动画），颜色取暗色模式的 `primary`（没有则取 `accent`），背景和 logo 取 `startup.background` 与 `startup.logo`。它不拦截点击，约 3.5 秒内必定结束，每个窗口只播一次。
+`startup.animation` 的 `rail` 是一个进度条启动板：左侧一条竖向进度条从上往下填满，旁边显示百分比，随后一道强调色横扫、淡出。它由 Canvas 自己画（ZCode 的启动画面约 1 秒后就会被撤下，做不了这么长的动画），颜色取暗色模式的 `primary`（没有则取 `accent`），背景和 logo 取 `startup.background` 与 `startup.logo`。它不拦截点击，约 3 秒后退场。每个窗口启动时自动播放一次。在外观中心选中“进度条”会在当前窗口预览一次，调色和其他窗口的设置更新都不会触发重播。

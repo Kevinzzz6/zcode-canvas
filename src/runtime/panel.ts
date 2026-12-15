@@ -278,6 +278,13 @@ function setDecor(config: CanvasConfig, section: DecorSection, patch: Record<str
   else delete config.decor;
 }
 
+function clearStartupAnimation(config: CanvasConfig): void {
+  if (!config.startup) return;
+  const { animation: _animation, ...rest } = config.startup;
+  if (Object.keys(rest).length) config.startup = rest;
+  else delete config.startup;
+}
+
 function onOff(raw: unknown, label: string): boolean {
   if (typeof raw !== "boolean") throw new Error(`invalid ${label}`);
   return raw;
@@ -383,6 +390,7 @@ export function applyPanelInput(config: CanvasConfig, input: PanelInput, home: s
       delete next.palette;
       delete next.decor;
       delete next.darkTier;
+      clearStartupAnimation(next);
     } else if (input.reset === "wallpaper") {
       const wallpaper = withoutWallpaperControls(next.wallpaper);
       if (wallpaper === undefined) delete next.wallpaper;
@@ -557,14 +565,11 @@ export function applyPanelInput(config: CanvasConfig, input: PanelInput, home: s
       }
     }
     if (input.startupAnimation !== undefined) {
-      const startup = { ...(next.startup ?? {}) };
-      if (input.startupAnimation === null) delete startup.animation;
+      if (input.startupAnimation === null || input.startupAnimation === defaults.animation) clearStartupAnimation(next);
       else {
         if (!STARTUP_ANIMATIONS.includes(input.startupAnimation as StartupAnimation)) throw new Error("invalid startupAnimation request");
-        startup.animation = input.startupAnimation as StartupAnimation;
+        next.startup = { ...next.startup, animation: input.startupAnimation as StartupAnimation };
       }
-      if (Object.keys(startup).length) next.startup = startup;
-      else delete next.startup;
     }
   }
   if (input.pet !== undefined) next.pet = { ...(next.pet ?? {}), ...parsePetPatch(input.pet) };
@@ -619,18 +624,24 @@ export function registerPanelHandlers({ home, ipc, log, pickWallpaperFile, reloa
 
   register(CHANNEL_PANEL_GET, () => readPanelData(home));
 
+  const render = (config: CanvasConfig) => {
+    const theme = config.theme ? listThemes(home).find((entry) => entry.id === config.theme) ?? null : null;
+    return buildCss(resolveLook(config, theme, home));
+  };
+
   register(CHANNEL_PANEL_APPLY, (_event, value) => {
-    const config = applyPanelInput(readConfig(home), value as PanelInput, home);
+    const input = value as PanelInput;
+    const config = applyPanelInput(readConfig(home), input, home);
+    // Only an explicit selection previews the animation, and only in the requesting window.
+    const rail = input.startupAnimation === "rail" && config.enabled !== false ? render(config).rail : undefined;
     writeConfigAtomic(home, config);
     reload();
-    return { ok: true };
+    return { ok: true, ...(rail && { rail }) };
   });
 
   register(CHANNEL_PANEL_PREVIEW, (_event, value) => {
     const config = applyPanelInput(readConfig(home), value as PanelInput, home);
-    if (config.enabled === false) return { css: "" };
-    const theme = config.theme ? listThemes(home).find((entry) => entry.id === config.theme) ?? null : null;
-    return { css: buildCss(resolveLook(config, theme, home)).css };
+    return { css: config.enabled === false ? "" : render(config).css };
   });
 
   register(CHANNEL_PANEL_PICK_WALLPAPER, async () => {

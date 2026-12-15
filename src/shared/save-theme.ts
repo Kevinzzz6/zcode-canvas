@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative } from "node:path";
 import { ACCENT_TOKENS, contrastForeground } from "./css.ts";
-import { DECOR_IMAGE_FIELDS, type DecorSpec, type Ref } from "./decor.ts";
+import { mapDecorFiles } from "./decor.ts";
 import {
   FORMAT_VERSION,
   listThemes,
@@ -57,7 +57,7 @@ export function flattenLook(config: CanvasConfig, theme: ThemeEntry | null, home
   if (wallpaper) look.wallpaper = wallpaper as WallpaperLayer;
   if (Object.keys(merged.glass).length) look.glass = merged.glass;
   if (Object.keys(merged.startup).length) look.startup = merged.startup;
-  // The dark tier in use is already painted into colors.dark above, so it is not carried along.
+  // The selected tier is baked into the colors below. The alternatives stay available.
   if (merged.decor && Object.keys(merged.decor).length) look.decor = merged.decor;
   if (Object.keys(merged.darkTiers).length) look.darkTiers = merged.darkTiers;
 
@@ -79,28 +79,6 @@ export function flattenLook(config: CanvasConfig, theme: ThemeEntry | null, home
   }
   if (colors.dark || colors.light) look.colors = colors;
   return look;
-}
-
-/** The decor with every image it uses copied into the theme folder, a file per mode included. */
-function placeDecor(decor: DecorSpec, place: (file: string, stem: string) => string | null | undefined): DecorSpec {
-  const ref = (value: unknown, stem: string): unknown => {
-    if (typeof value === "string") return place(value, stem);
-    if (!value || typeof value !== "object") return value;
-    return Object.fromEntries(Object.entries(value).map(([mode, file]) => [mode, typeof file === "string" ? place(file, stem) : file]));
-  };
-  const next: Record<string, unknown> = { ...decor };
-  for (const [section, fields] of Object.entries(DECOR_IMAGE_FIELDS)) {
-    const own = decor[section as keyof DecorSpec];
-    if (!own || typeof own !== "object") continue;
-    const copy: Record<string, unknown> = { ...own };
-    for (const field of fields) {
-      if (field in copy && typeof copy[field] !== "boolean") copy[field] = ref(copy[field], `${section}-${field}`);
-    }
-    const emblems = (own as { emblems?: Record<string, Ref> }).emblems;
-    if (emblems) copy.emblems = Object.fromEntries(Object.entries(emblems).map(([name, value]) => [name, ref(value, "emblem")]));
-    next[section] = copy;
-  }
-  return next as DecorSpec;
 }
 
 /** Validated display name for a saved theme. */
@@ -151,7 +129,12 @@ export function writeTheme(home: string, id: string, meta: ThemeMeta, look: Look
       manifest.wallpaper = wallpaper;
     }
     if (look.startup?.logo) manifest.startup = { ...look.startup, logo: place(look.startup.logo, "logo") };
-    if (look.decor) manifest.decor = placeDecor(look.decor, place);
+    if (look.decor) {
+      manifest.decor = mapDecorFiles(look.decor, (file, stem) => {
+        if (!file) throw new Error(`找不到主题用到的装饰图片，或图片路径不合法: ${stem}`);
+        return place(file, stem)!;
+      });
+    }
     const file = join(staging, "theme.json");
     if (replace && existsSync(file)) copyFileSync(file, `${file}.bak`);
     writeFileSync(`${file}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`);

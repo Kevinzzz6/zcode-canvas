@@ -240,6 +240,7 @@ test("reset removes only controlled tuning and preserves images, theme and unrel
   assert.equal(themeReset.accent, undefined);
   assert.equal(themeReset.radius, undefined);
   assert.equal(themeReset.glass, undefined);
+  assert.equal(themeReset.startup, undefined);
   assert.deepEqual(themeReset.wallpaper, before.wallpaper);
   const wallpaperReset = applyPanelInput(before, { reset: "wallpaper" }, home);
   assert.deepEqual(wallpaperReset.wallpaper, { image: "/w/pic.jpg", dark: { image: "/w/dark.jpg" }, light: null });
@@ -249,6 +250,30 @@ test("reset removes only controlled tuning and preserves images, theme and unrel
   assert.deepEqual(before.wallpaper?.dark, { image: "/w/dark.jpg", dim: 0.9, fit: "tile" });
   writeConfigAtomic(home, wallpaperReset);
   assert.equal(readPanelData(home).overrides.wallpaper, false, "selected image alone is not a tuning badge");
+});
+
+test("reset and selecting the theme's startup animation clear only the animation override", () => {
+  const home = makeHome();
+  writeFileSync(join(home, "themes", "mine", "theme.json"), JSON.stringify({ name: "Mine", startup: { animation: "rail" } }));
+  const changed = applyPanelInput({ theme: "mine" }, { startupAnimation: "fade" }, home);
+  writeConfigAtomic(home, changed);
+  assert.equal(readPanelData(home).overrides.theme, true);
+  for (const input of [{ reset: "theme" }, { startupAnimation: "rail" }, { startupAnimation: null }]) {
+    const restored = applyPanelInput(changed, input, home);
+    assert.deepEqual(restored, { theme: "mine" });
+    writeConfigAtomic(home, restored);
+    const data = readPanelData(home);
+    assert.equal(data.overrides.theme, false);
+    assert.equal(data.unsaved, false);
+    assert.equal(data.effective.startup.animation, "rail");
+
+    const personal = { logo: "custom.png", logoSize: 48, background: "#123456" };
+    const before = { ...changed, startup: { ...changed.startup, ...personal } };
+    assert.deepEqual(applyPanelInput(before, input, home).startup, personal);
+    assert.equal(before.startup.animation, "fade");
+  }
+  assert.deepEqual(applyPanelInput({}, { startupAnimation: "pop" }, home), {});
+  assert.deepEqual(applyPanelInput({ startup: {} }, { reset: "theme" }, home), {});
 });
 
 test("unset removes one personal override so the theme's value applies again", () => {
@@ -615,6 +640,20 @@ test("preview validates and resolves exact CSS without writing or reloading", as
   assert.equal(readFileSync(join(home, "config.json"), "utf8"), before);
   writeConfigAtomic(home, { enabled: false, theme: "mine" });
   assert.deepEqual(await listeners.get(CHANNEL_PANEL_PREVIEW)!(undefined, { radius: 2 }), { css: "" });
+});
+
+test("only explicitly selecting the rail requests playback, never previewing or applying colors", async () => {
+  const home = makeHome();
+  writeConfigAtomic(home, { theme: "mine" });
+  const { listeners } = harness(home, async () => null);
+  const apply = listeners.get(CHANNEL_PANEL_APPLY)!;
+  assert.deepEqual(await apply(undefined, { startupAnimation: "rail" }), {
+    ok: true, rail: { accent: "#123456", background: "#101110", logo: null },
+  });
+  const preview = await listeners.get(CHANNEL_PANEL_PREVIEW)!(undefined, { accent: "#abcdef" });
+  assert.deepEqual(Object.keys(preview as object), ["css"]);
+  assert.deepEqual(await apply(undefined, { accent: "#abcdef" }), { ok: true });
+  assert.deepEqual(await apply(undefined, { enabled: false, startupAnimation: "rail" }), { ok: true });
 });
 
 test("the apply handler writes the merged config to disk and triggers a reload", async () => {

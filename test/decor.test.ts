@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -71,9 +71,20 @@ test("decor merges field by field; null removes, and a ref given per mode overri
   assert.equal(mergeDecor(DECOR, "nope" as never), DECOR, "a decor that is not an object is ignored");
 });
 
+test("a named emblem inherits the other mode unless that mode is explicitly removed", () => {
+  const home = makeHome();
+  const theme = themeOf(home);
+  const dir = realpathSync.native(theme.dir);
+  const emblem = (ref: { dark: string; light?: null }) =>
+    resolveLook({ decor: { watermark: { emblems: { 英文: ref } } } }, theme, home).decor.watermark?.emblem;
+  const dark = "themes/ef/z.svg";
+  assert.deepEqual(emblem({ dark }), { dark: join(dir, "z.svg"), light: join(dir, "e.svg") });
+  assert.deepEqual(emblem({ dark, light: null }), { dark: join(dir, "z.svg"), light: null });
+});
+
 test("decor files resolve against the theme folder, and what is unusable is dropped with a warning", () => {
   const home = makeHome();
-  const dir = join(home, "themes", "ef");
+  const dir = realpathSync.native(join(home, "themes", "ef"));
   const look = resolveLook({ theme: "ef" }, themeOf(home), home);
   assert.equal(look.decor.texture?.grid?.dark, join(dir, "grid.svg"));
   assert.equal(look.decor.texture?.wave?.dark, join(dir, "wave-dark.png"));
@@ -111,6 +122,67 @@ test("decor files resolve against the theme folder, and what is unusable is drop
   assert.equal(decorIsEmpty(bad), false, "the hatching alone is still a decoration");
   assert.equal(decorIsEmpty(resolveDecor(undefined, safe)), true);
   assert.equal(decorIsEmpty(resolveDecor(null, safe)), true);
+  assert.equal(decorIsEmpty(resolveDecor({ watermark: { wordmark: "wm.svg", enabled: false } }, safe)), false,
+    "a watermark shipped switched off still needs a control");
+});
+
+test("decor files must be local images inside the layer that names them, even through a junction", () => {
+  const home = makeHome();
+  const theme = themeOf(home);
+  const outside = join(home, "themes", "ef-other");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "private.svg"), "private");
+  symlinkSync(outside, join(theme.dir, "linked"), "junction");
+  mkdirSync(join(theme.dir, "folder.svg"));
+  writeFileSync(join(theme.dir, "notes.txt"), "private");
+  const validate = new Ajv2020().compile(JSON.parse(readFileSync(new URL("../schema/theme.schema.json", import.meta.url), "utf8")));
+  const unsafe = ["../ef-other/private.svg", "sub/../../ef-other/private.svg", join(outside, "private.svg"), "/outside.svg",
+    "C:/tmp/file.svg", "C:private.svg", "//server/share/private.svg", "..\\private.svg", "https://example.org/logo.svg", "notes.txt"];
+  for (const file of [...unsafe, "linked/private.svg", "folder.svg", "missing.svg"]) {
+    theme.manifest.decor = { texture: { grid: { dark: file, light: "grid.svg" } } };
+    assert.equal(validate(theme.manifest), !unsafe.includes(file), file);
+    const look = resolveLook({}, theme, home);
+    assert.equal(look.decor.texture?.grid?.dark, null, file);
+    assert.ok(look.decor.texture?.grid?.light?.endsWith("grid.svg"));
+    const { css, warnings } = buildCss(look);
+    assert.match(warnings.join("\n"), /decor\.texture\.grid\.dark/, file);
+    assert.ok(!css.includes(Buffer.from("private").toString("base64")), file);
+  }
+  const own = resolveLook({ decor: { texture: { grid: "themes/ef-other/private.svg" } } }, theme, home);
+  assert.equal(own.decor.texture?.grid?.dark, realpathSync.native(join(outside, "private.svg")), "a personal file belongs to Canvas home");
+  assert.deepEqual(own.decor.warnings, []);
+});
+
+test("the default glow uses the built-in color while theme values still go through the color grammar", () => {
+  const safe = (value: string) => isSafeCssValue(value, "color");
+  for (const glow of [undefined, true]) {
+    const decor = resolveDecor({ texture: { glow } }, safe);
+    assert.deepEqual(decor.texture?.glow, { dark: "var(--color-brand)", light: "var(--color-brand)" });
+    assert.deepEqual(decor.warnings, []);
+  }
+  const custom = resolveDecor({ texture: { glow: "var(--color-brand)" } }, safe);
+  assert.equal(custom.texture?.glow, null);
+  assert.match(custom.warnings.join("\n"), /texture\.glow\.dark: ignored unsafe value/);
+});
+
+test("saving checks even an unselected emblem and never copies an invalid reference", () => {
+  const home = makeHome();
+  const theme = themeOf(home);
+  const file = join(theme.dir, "theme.json");
+  writeFileSync(join(home, "private.svg"), "private");
+  theme.manifest.decor = { watermark: { enabled: false, emblems: { normal: "e.svg", other: { light: "../../private.svg" } } } };
+  writeFileSync(file, JSON.stringify(theme.manifest));
+  const look = resolveLook({}, theme, home);
+  assert.deepEqual(look.decor.watermark?.emblems, ["normal"]);
+  assert.match(look.decor.warnings.join("\n"), /decor\.watermark\.emblems\.other\.light/);
+  writeConfigAtomic(home, { theme: "ef" });
+  const before = readConfig(home);
+  assert.throws(() => saveLookAsTheme(home, "Broken"), /装饰图片/);
+  assert.equal(existsSync(join(home, "themes", "broken")), false);
+  assert.deepEqual(readConfig(home), before);
+  writeConfigAtomic(home, { theme: "ef", decor: { watermark: null } });
+  const saved = saveLookAsTheme(home, "Fixed");
+  assert.ok(!listThemes(home).find((t) => t.id === saved.id)!.manifest.decor?.watermark);
 });
 
 test("the sheet paints each decoration on the part of ZCode it belongs to, and nowhere else", () => {
@@ -135,9 +207,9 @@ test("the sheet paints each decoration on the part of ZCode it belongs to, and n
   assert.doesNotMatch(css, new RegExp(`${PANE}::(before|after)`), "the theme ships its watermark switched off");
   assert.match(css, new RegExp(`#root \\[data-testid="chat-empty"\\] \\[data-v4-draft-greeting\\]::before \\{[^}]*mark\\.svg`), "the brand mark sits above the greeting");
   assert.match(css, /html:root\.dark #root \[data-testid="chat-empty"\] \[data-v4-draft-greeting\]::before \{ opacity: 0\.8; \}/);
-  assert.match(css, /html:root\.dark #root button\.bg-brand \{[^}]*b\.svg\?v=/);
-  assert.match(css, /html:root:not\(\.dark\) #root button\.bg-brand \{[^}]*bi\.svg\?v=/, "light mode paints the inverted material");
-  assert.match(css, /#root button\.bg-brand:disabled \{ background-image: none; \}/);
+  assert.match(css, /html:root\.dark #root button\.bg-brand:not\(:disabled\) \{[^}]*b\.svg\?v=/);
+  assert.match(css, /html:root:not\(\.dark\) #root button\.bg-brand:not\(:disabled\) \{[^}]*bi\.svg\?v=/, "light mode paints the inverted material");
+  assert.doesNotMatch(css, /#root button\.bg-brand \{[^}]*background-image:/);
   assert.match(css, /#root \[data-elicitation-dialog-card\] button\.bg-brand:hover::after/);
   assert.match(css, /#root \[data-task-item-key\] \{ position: relative; \}/);
   assert.match(css, /#root \[data-task-item-key\]:hover::before, #root \[data-task-item-key\]:hover::after \{ animation: zc-clamp-in \.18s ease 1 both; \}/, "both corners exist at rest and only fade in");
@@ -173,10 +245,37 @@ test("the sheet paints each decoration on the part of ZCode it belongs to, and n
 
 test("a mask is inlined as a data URL, and one that cannot be read falls back to its file", () => {
   const home = makeHome();
+  const look = resolveLook({ theme: "ef", decor: { texture: { sidebar: true }, watermark: { enabled: true } } }, themeOf(home), home);
+  // Disappear after resolution but before CSS generation.
   rmSync(join(home, "themes", "ef", "grid.svg"));
-  const { css } = buildCss(resolveLook({ theme: "ef", decor: { texture: { sidebar: true }, watermark: { enabled: true } } }, themeOf(home), home));
+  const { css } = buildCss(look);
   assert.match(css, new RegExp(`#root ${FRAME}::before \\{[^}]*mask-image: url\\("file://[^"]*grid\\.svg"\\)`), "a missing mask keeps its URL, without a cache-busting stamp");
   assert.match(css, /url\("data:image\/svg\+xml;base64,[A-Za-z0-9+/]+"\)/, "the emblem, still readable, is inlined");
+});
+
+test("dark tiers refine theme colors but never override a personal palette, accent or explicit token", () => {
+  const home = makeHome();
+  const theme = themeOf(home);
+  theme.manifest.darkTiers = { warm: { "--color-background": "#123456", primary: "#654321", card: "#ffffff" } };
+  theme.manifest.darkTier = "warm";
+  const personal = resolveLook({ accent: "#112233", colors: { dark: { background: "#abcdef" } } }, theme, home);
+  assert.equal(personal.colors.dark.background, "#abcdef");
+  assert.equal(personal.colors.dark["--color-background"], undefined);
+  assert.equal(personal.colors.dark.primary, undefined);
+  assert.equal(personal.colors.dark.card, "#ffffff");
+  assert.match(buildCss(personal).css, /html:root\.dark \{[^}]*--color-primary: #112233/);
+  const palette = { seed: "#112233" };
+  const generated = resolveLook({ palette }, null, home).colors.dark;
+  const recolored = resolveLook({ palette }, theme, home).colors.dark;
+  assert.equal(recolored.background, generated.background);
+  assert.equal(recolored["--color-background"], undefined);
+  assert.equal(recolored.primary, generated.primary);
+  const mixed = resolveLook({ colors: { dark: { primary: "#fedcba", "--color-primary": "red;}" } } }, theme, home);
+  assert.equal(mixed.colors.dark.primary, "#fedcba");
+  assert.match(buildCss(mixed).warnings.join("\n"), /--color-primary/);
+  assert.equal(resolveLook({ accent: "red;}" }, theme, home).colors.dark.primary, "#654321");
+  const invalidOwn = resolveLook({ accent: "#ffee00", colors: { dark: { primary: "red;}" } } }, theme, home);
+  assert.match(buildCss(invalidOwn).css, /html:root\.dark \{[^}]*--color-primary: #ffee00/);
 });
 
 test("dark tiers repaint the dark tokens they name, and only those", () => {
@@ -195,18 +294,46 @@ test("dark tiers repaint the dark tokens they name, and only those", () => {
   assert.equal(resolveLook({ theme: "ef", darkTier: "微暖" }, theme, home).colors.light.background, "#e8e8e2", "light mode is not touched");
 });
 
-test("the rail startup screen tells the preload it is wanted, with its colors; a partial startup setting keeps the theme's logo", () => {
+test("button textures alone yield to reduced transparency and increased contrast", () => {
+  const home = makeHome();
+  const theme = themeOf(home);
+  theme.manifest.decor = { buttons: { texture: "b.svg" } };
+  const css = flat(buildCss(resolveLook({}, theme, home)).css);
+  assert.match(css, /@media \(not \(prefers-reduced-transparency: reduce\)\) and \(not \(prefers-contrast: more\)\) \{ #root button\.bg-brand:not\(:disabled\) \{[^}]*b\.svg/);
+  assert.equal(css.match(/b\.svg/g)?.length, 1);
+});
+
+test("the rail reaches the preload separately from CSS, keeping the theme's logo", () => {
   const home = makeHome();
   const rail = resolveLook({ theme: "ef", startup: { animation: "rail" } }, themeOf(home), home);
   assert.equal(rail.startup.logo, join(home, "themes", "ef", "logo.svg"), "setting the animation alone used to wipe the logo");
-  const { css } = buildCss(rail);
-  assert.match(
-    css,
-    /html:root \{\n  --zc-rail-fill: 1;\n  --zc-rail-accent: #fff500;\n  --zc-rail-background: #101110;\n  --zc-rail-logo: url\("file:\/\/[^"]*logo\.svg\?v=\d+"\);\n\}/,
-    "wanted, in the theme's signal color, over its startup background, with its logo",
-  );
+  const { css, rail: appearance } = buildCss(rail);
+  assert.equal(appearance?.accent, "#fff500");
+  assert.equal(appearance?.background, "#101110");
+  assert.match(appearance!.logo!, /^file:\/\/\/[^"]*logo\.svg\?v=\d+$/);
+  assert.doesNotMatch(css, /--zc-rail/);
   assert.match(css, /#loading \.startup-logo-shell \{[^}]*animation-name: zc-startup-none/, "ZCode's own screen does not hold the page for an animation that never comes");
-  assert.doesNotMatch(buildCss(resolveLook({ theme: "ef" }, themeOf(home), home)).css, /zc-rail/);
+  assert.equal(buildCss(resolveLook({ theme: "ef" }, themeOf(home), home)).rail, undefined);
+});
+
+test("rejected colors stay rejected and theme variables cannot enable a rail or supply its logo", () => {
+  const vars = { "--zc-rail-fill": "1", "--zc-rail-logo": "https://example.invalid/mark.png" };
+  assert.equal(buildCss(resolveLook({ vars }, null, "/home")).rail, undefined);
+  const unsafe = "red; } body { display: none";
+  const config: CanvasConfig = {
+    vars, colors: { dark: { primary: unsafe } },
+    accent: { dark: unsafe, light: "#abcdef" }, startup: { animation: "rail", background: unsafe },
+  };
+  const { css, warnings, rail } = buildCss(resolveLook(config, null, "/home"));
+  assert.equal(css.includes(unsafe), false);
+  assert.deepEqual(warnings, [
+    "ignored unsafe value for colors.dark.primary",
+    "ignored unsafe value for accent.dark",
+    "ignored unsafe value for startup.background",
+  ]);
+  assert.deepEqual(rail, { accent: "#abcdef", background: "#101110", logo: null });
+  const badAlias = { "--color-primary": "url(bad)" };
+  assert.equal(buildCss(resolveLook({ ...config, colors: { dark: badAlias }, accent: unsafe }, null, "/home")).rail?.accent, "#fff500");
 });
 
 test("saving a theme carries the decor and its files, and bakes the dark tier in use into the colors", () => {
@@ -399,6 +526,10 @@ test("the card line, the micro-round corners and the hidden ZCode logo, each on 
   // The brand mark replaces ZCode's logo on the new-task page; with no mark, the logo stays.
   assert.match(flat(cssOf({ theme: "ef" }, home).css), /#root \[data-testid="chat-empty"\] \[aria-hidden="true"\]:has\(> svg, > \[data-v4-draft-logo\]\) \{ display: none !important; \}/);
   assert.doesNotMatch(flat(cssOf({ theme: "ef", decor: { mark: null } }, home).css), /data-v4-draft-logo/);
+  const darkOnly = cssOfDecor({ decor: { mark: { image: { light: null } } } });
+  const hide = darkOnly.split("}").filter((rule) => rule.includes("data-v4-draft-logo"));
+  assert.equal(hide.length, 1);
+  assert.match(hide[0]!, /^\s*html:root\.dark #root /);
 });
 
 test("the theme schema knows the card line and the corners, and refuses what the runtime drops", () => {

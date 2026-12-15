@@ -161,9 +161,9 @@ function writeConfig(config: CanvasConfig) {
 }
 
 const FILE_KEYS = new Set(["wallpaper.image", "wallpaper.dark.image", "wallpaper.light.image", "startup.logo"]);
-const DECOR_KEY = "decor(\\.(texture(\\.sidebar)?|watermark(\\.(style|emblem))?|mark|buttons(\\.(texture|motion))?|cardLine|corners))?";
-const ALLOWED_KEY = /^(enabled|theme|accent|accent\.(dark|light)|colors\.(dark|light)\.(--color-)?[a-z0-9][a-z0-9-]*|radius|palette\.(seed|variant|backdrop)|vars\.((dark|light)\.)?--[\w-]+|wallpaper\.((dark|light)\.)?(image|fit|position|blur|dim|overlay|scale|saturate|brightness|contrast|grayscale)|glass\.(material|opacity|blur)|glass\.regions\.(frame\.opacity|(main|card|input)\.(opacity|blur))|startup\.(background|logo|logoSize|animation)|darkTier|${DECOR_KEY}|pet\.(enabled|scale|volume|sound|bubble|tps|desktop))$/;
-const UNSETTABLE_GROUP = /^(colors|colors\.(dark|light)|palette|vars|vars\.(dark|light)|wallpaper|wallpaper\.(dark|light)|glass|glass\.regions|glass\.regions\.(frame|main|card|input)|startup|pet|${DECOR_KEY})$/;
+const DECOR_KEY = /^(darkTier|decor(\.(texture(\.sidebar)?|watermark(\.(style|emblem))?|mark|buttons(\.(texture|motion))?|cardLine|corners))?)$/;
+const ALLOWED_KEY = /^(enabled|theme|accent|accent\.(dark|light)|colors\.(dark|light)\.(--color-)?[a-z0-9][a-z0-9-]*|radius|palette\.(seed|variant|backdrop)|vars\.((dark|light)\.)?--[\w-]+|wallpaper\.((dark|light)\.)?(image|fit|position|blur|dim|overlay|scale|saturate|brightness|contrast|grayscale)|glass\.(material|opacity|blur)|glass\.regions\.(frame\.opacity|(main|card|input)\.(opacity|blur))|startup\.(background|logo|logoSize|animation)|pet\.(enabled|scale|volume|sound|bubble|tps|desktop))$/;
+const UNSETTABLE_GROUP = /^(colors|colors\.(dark|light)|palette|vars|vars\.(dark|light)|wallpaper|wallpaper\.(dark|light)|glass|glass\.regions|glass\.regions\.(frame|main|card|input)|startup|pet)$/;
 
 function parseValue(key: string, raw: string): unknown {
   if (key.startsWith("pet.")) {
@@ -381,8 +381,6 @@ function use(id: string | undefined) {
  * the rest of the theme's decor stays; `unset` takes the override away, section by section.
  */
 function setDecor(key: string, raw: string | undefined, remove: boolean) {
-  const usage = remove ? "用法: zcode-canvas unset <键>" : "用法: zcode-canvas set <键> <值>";
-  if (!remove && raw === undefined) throw new Error(usage);
   const config = readConfig(home) as Record<string, unknown>;
   const fail = (message: string): never => { throw new Error(`${key} ${message}`); };
   const name = () => (raw!.trim() && [...raw!].length <= 24 && !/[\u0000-\u001f\u007f]/.test(raw!) ? raw! : fail("需要一个不超过 24 个字符的名称"));
@@ -419,7 +417,7 @@ function setDecor(key: string, raw: string | undefined, remove: boolean) {
         case "decor.watermark.emblem": return { watermark: { emblem: name() } };
         // "on" is the theme's own again, i.e. no override left.
         case "decor.mark": return { mark: onOff(undefined, null) };
-        case "decor.buttons.texture": return { buttons: onOff(undefined, { texture: null }) };
+        case "decor.buttons.texture": return { buttons: { texture: onOff(undefined, null) } };
         case "decor.buttons.motion": return { buttons: { motion: bool() } };
         // "on" is the theme's own again, i.e. no override left.
         case "decor.cardLine": return { cardLine: onOff(undefined, null) };
@@ -432,8 +430,14 @@ function setDecor(key: string, raw: string | undefined, remove: boolean) {
       // A section patch merges into what is already overridden; `on` (undefined) drops the override.
       if (value === undefined) delete decor[section];
       else if (value !== null && typeof value === "object") {
-        const own = decor[section];
-        decor[section] = own && typeof own === "object" ? { ...(own as Record<string, unknown>), ...value } : value;
+        const current = decor[section];
+        const own = current && typeof current === "object" ? { ...(current as Record<string, unknown>) } : {};
+        for (const [field, override] of Object.entries(value)) {
+          if (override === undefined) delete own[field];
+          else own[field] = override;
+        }
+        if (Object.keys(own).length) decor[section] = own;
+        else delete decor[section];
       } else decor[section] = value;
     }
     if (Object.keys(decor).length) config.decor = decor;
@@ -445,8 +449,8 @@ function setDecor(key: string, raw: string | undefined, remove: boolean) {
 }
 
 function set(key: string | undefined, raw: string | undefined, remove = false) {
-  if (!key) throw new Error(remove ? "用法: zcode-canvas unset <键>" : "用法: zcode-canvas set <键> <值>");
-  if (key === "darkTier" || key === "decor" || key.startsWith("decor.")) return setDecor(key, raw, remove);
+  if (!key || (!remove && raw === undefined)) throw new Error(remove ? "用法: zcode-canvas unset <键>" : "用法: zcode-canvas set <键> <值>");
+  if (DECOR_KEY.test(key)) return setDecor(key, raw, remove);
   if (!ALLOWED_KEY.test(key) && !(remove && UNSETTABLE_GROUP.test(key))) throw new Error(`未知的键 "${key}"，运行 \`zcode-canvas help\` 查看可设置的键。`);
   const config = readConfig(home) as Record<string, unknown>;
   const value = remove ? undefined : parseValue(key, raw!);

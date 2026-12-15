@@ -2,10 +2,10 @@
 // the left edge, the readout riding its head, then a sweep across the screen and a fade.
 //
 // It cannot be made from ZCode's own #loading, which ZCode takes down after about a second, so the
-// session preload draws it. The sheet only says that it is wanted (the root's --zc-rail-fill) and
-// what it looks like (--zc-rail-accent / -background / -logo); this file draws and never throws.
-// Nothing waits for it: it lets clicks through, it is removed on a timer whatever the clocks do,
-// and with reduced motion it is skipped altogether.
+// session preload draws it. Only the main process supplies its appearance. Nothing waits for it:
+// clicks pass through, a timer removes it even when animation frames stall, and reduced motion
+// skips it altogether.
+import type { RailAppearance } from "../shared/protocol.ts";
 
 const FILL_MS = 1750;
 const SWEEP_MS = 520;
@@ -14,82 +14,58 @@ const FADE_MS = 620;
 const FAILSAFE_MS = FILL_MS + SWEEP_MS + FADE_MS + 800;
 
 const STYLE = `
-:host{all:initial;position:fixed;inset:0;z-index:2147483000;pointer-events:none;overflow:hidden;background:var(--zc-rail-background,#101110);color:#f5f5f0;font:14px/1.4 Arial,"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
+:host{all:initial;position:fixed;inset:0;z-index:2147483000;pointer-events:none;overflow:hidden;background:#101110;color:#fff500;font:14px/1.4 Arial,"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
 .grid{position:absolute;inset:0;opacity:.55;background-image:repeating-linear-gradient(0deg,rgba(255,255,255,.014) 0 1px,transparent 1px 4px),repeating-linear-gradient(90deg,rgba(255,255,255,.010) 0 1px,transparent 1px 120px)}
-.track{position:absolute;left:0;top:0;bottom:0;width:10px;background:color-mix(in srgb,var(--zc-rail-accent,#fff500) 10%,transparent)}
-.fill{position:absolute;left:0;top:0;width:10px;height:100%;background:var(--zc-rail-accent,#fff500);transform:scaleY(0);transform-origin:top}
+.track{position:absolute;left:0;top:0;bottom:0;width:10px;background:color-mix(in srgb,currentColor 10%,transparent)}
+.fill{position:absolute;left:0;top:0;width:10px;height:100%;background:currentColor;transform:scaleY(0);transform-origin:top}
 .meter{position:absolute;left:26px;top:0;display:block}
-.tick{display:block;width:4px;height:15px;background:var(--zc-rail-accent,#fff500)}
-.pct{display:block;margin-top:7px;color:var(--zc-rail-accent,#fff500);font-size:39px;font-weight:700;line-height:1;letter-spacing:-.01em}
+.tick{display:block;width:4px;height:15px;background:currentColor}
+.pct{display:block;margin-top:7px;font-size:39px;font-weight:700;line-height:1;letter-spacing:-.01em}
 .status{display:block;margin-top:12px;color:#666;font-size:11px;letter-spacing:.02em}
 .brand{position:absolute;right:max(64px,12%);top:50%;transform:translateY(-50%);max-height:min(60vh,460px);max-width:min(44vw,470px);object-fit:contain}
 @media (max-width:1100px){.brand{right:max(48px,9%)}}
 @media (max-width:760px){.brand{right:max(28px,5%)}}
-.wipe{position:absolute;inset:0;background:var(--zc-rail-accent,#fff500);opacity:0;transform:scaleX(.004);transform-origin:left}
+.wipe{position:absolute;inset:0;background:currentColor;opacity:0;transform:scaleX(.004);transform-origin:left}
 `;
 
 /** How far the readout travels: it rides the head of the rail and stops short of the bottom edge. */
 const METER_ROOM = 150;
 
-interface Signal {
-  /** The sheet asks for the rail. */
-  fill: boolean;
-  /** What the rail looks like; a change replays it. */
-  signature: string;
-  accent: string;
-  background: string;
-  logo: string;
-}
-
-/** The rail's look as the sheet declares it on the root. */
-function readSignal(): Signal {
-  const style = getComputedStyle(document.documentElement);
-  const accent = style.getPropertyValue("--zc-rail-accent").trim();
-  const background = style.getPropertyValue("--zc-rail-background").trim();
-  const logo = style.getPropertyValue("--zc-rail-logo").trim();
-  return { fill: style.getPropertyValue("--zc-rail-fill").trim() === "1", signature: `${accent}|${background}|${logo}`, accent, background, logo };
+/** Never give an image element a remote or network-share URL, even on malformed IPC. */
+function localLogo(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "file:" && !url.host && !url.pathname.startsWith("//") ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 
-export interface StartupRail {
-  /** Call whenever the sheet changes: starts the plate, replays it when it is asked for again, or takes it away. */
-  sync(): void;
-}
+export function mountStartupRail(log: (message: string) => void) {
+  let dismiss: (() => void) | undefined;
 
-export function mountStartupRail(log: (message: string) => void): StartupRail {
-  /** The plate on screen, if any; bumping `generation` ends the one that is running. */
-  let host: HTMLElement | null = null;
-  let generation = 0;
-  /** The look last played, so the many sheet updates of one session do not each replay it. */
-  let played = "";
-
-  const dismiss = () => {
-    generation++;
-    const element = host;
-    host = null;
-    try { element?.remove(); } catch { /* Already gone. */ }
-  };
-
-  const play = (signal: Signal) => {
-    const mine = ++generation;
-    played = signal.signature;
+  const play = (appearance: RailAppearance) => {
     let reduced = true;
     try { reduced = matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { /* Not measurable: skip it. */ }
     if (reduced) return;
     const element = document.createElement("zcode-canvas-rail");
-    host = element;
+    element.style.color = appearance.accent;
+    element.style.background = appearance.background;
     const shadow = element.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
     style.textContent = STYLE;
     shadow.append(style);
-    if (signal.logo && signal.logo !== "none") {
+    const logo = localLogo(appearance.logo);
+    if (logo) {
       const brand = document.createElement("img");
       brand.className = "brand";
       brand.alt = "";
       brand.decoding = "async";
-      brand.src = signal.logo.replace(/^url\("?/, "").replace(/"\)$/, "");
+      brand.src = logo;
       shadow.append(brand);
     }
     const make = (className: string, parent: ShadowRoot | HTMLElement = shadow) => {
@@ -107,23 +83,17 @@ export function mountStartupRail(log: (message: string) => void): StartupRail {
     pct.textContent = "0%";
     make("status", meter).textContent = "BOOT SEQUENCE";
     const wipe = make("wipe");
-    document.documentElement.append(element);
 
     const start = performance.now();
-    const railWidth = 10;
-    const sweepFrom = railWidth / Math.max(1, element.clientWidth || innerWidth);
-    let finished = false;
+    const sweepFrom = 10 / Math.max(1, innerWidth);
     let frame = 0;
     const finish = () => {
-      if (finished) return;
-      finished = true;
-      clearInterval(timer);
+      clearTimeout(timer);
       cancelAnimationFrame(frame);
-      if (host === element) host = null;
+      dismiss = undefined;
       try { element.remove(); } catch { /* Already gone. */ }
     };
     const step = () => {
-      if (mine !== generation) return finish();
       const t = performance.now() - start;
       if (t < FILL_MS) {
         const p = easeOutCubic(t / FILL_MS);
@@ -142,30 +112,33 @@ export function mountStartupRail(log: (message: string) => void): StartupRail {
       } else return finish();
       frame = requestAnimationFrame(step);
     };
-    // rAF stalls in a background tab, so an interval drives the same clock alongside it; and when
-    // the tab is hidden both are throttled, which the failsafe below covers.
-    const timer = setInterval(step, 50);
+    const timer = setTimeout(finish, FAILSAFE_MS);
+    dismiss = finish;
+    document.documentElement.append(element);
     frame = requestAnimationFrame(step);
-    setTimeout(finish, FAILSAFE_MS);
     log("startup rail playing");
   };
 
-  return {
-    sync() {
-      try {
-        const signal = readSignal();
-        if (!signal.fill) {
-          // Asking for the rail again later is a new request, and plays again.
-          if (played) played = "";
-          if (host) dismiss();
-          return;
-        }
-        // One plate at a time, and not again for the same look: a panel slider sends many sheets.
-        if (!host && signal.signature !== played) play(signal);
-      } catch (error) {
-        log(`startup rail: ${String(error)}`);
-        dismiss();
+  const show = (appearance?: RailAppearance) => {
+    try {
+      dismiss?.();
+      dismiss = undefined;
+      if (!appearance) return;
+      // A session preload can run before the parser creates <html>. Observe only the
+      // document's direct children until it appears, then disconnect before first paint.
+      if (!document.documentElement) {
+        const ready = new MutationObserver(() => {
+          if (document.documentElement) show(appearance);
+        });
+        dismiss = () => ready.disconnect();
+        ready.observe(document, { childList: true });
+        return;
       }
-    },
+      play(appearance);
+    } catch (error) {
+      dismiss?.();
+      log(`startup rail: ${String(error)}`);
+    }
   };
+  return { show };
 }

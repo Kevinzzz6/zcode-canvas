@@ -4,7 +4,7 @@ import { app, BaseWindow, BrowserWindow, dialog, ipcMain, Menu, MenuItem, powerM
 import { appendFileSync, existsSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { buildCss } from "../shared/css.ts";
+import { buildCss, type CssResult } from "../shared/css.ts";
 import { canvasHome, loadLook, paths, readConfig, type Material } from "../shared/look.ts";
 import { desktopPetAvailability, resolvePet, type PetAssets, type ResolvedPet } from "../shared/pet.ts";
 import { CHANNEL_CSS, CHANNEL_GET, CHANNEL_PANEL_OPEN, CHANNEL_PANEL_CHANGED, CHANNEL_PANEL_LOG, CHANNEL_PET, CHANNEL_PET_GET, encodeState, ZCODE_SET_SHORTCUT_RECORDING, ZCODE_SHOW_TASK_NOTIFICATION, ZCODE_SYNC_ACTIVE_TASK_SESSION } from "../shared/protocol.ts";
@@ -34,8 +34,7 @@ function log(message: string) {
   }
 }
 
-interface State {
-  css: string;
+interface State extends Pick<CssResult, "css" | "rail"> {
   material: Material;
   pet: ResolvedPet;
 }
@@ -50,7 +49,7 @@ function compute(previous: State): State {
     if (!look) return { css: "", material: OFFICIAL_MATERIAL, pet };
     const result = buildCss(look);
     for (const warning of [...warnings, ...result.warnings]) log(`warn: ${warning}`);
-    return { css: result.css, material: look.glass.material, pet };
+    return { css: result.css, rail: result.rail, material: look.glass.material, pet };
   } catch (error) {
     // A half-written config.json during editing is normal; keep showing the last good look.
     log(`config error, keeping previous look: ${String(error)}`);
@@ -374,7 +373,7 @@ try {
       }
       track(event.sender);
       if (state.material !== OFFICIAL_MATERIAL) applyMaterial(event.sender);
-      event.returnValue = encodeState(state.css);
+      event.returnValue = encodeState(state.css, state.rail);
     } catch (error) {
       log(`get failed: ${String(error)}`);
       event.returnValue = encodeState("");

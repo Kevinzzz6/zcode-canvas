@@ -5,6 +5,7 @@ import { BLUR_REGIONS, BLURRED_SURFACES, regionAlphas, type GlassRegion } from "
 import type { Mode, ResolvedLook, ResolvedWallpaper } from "./look.ts";
 import { linearLuminance, oklabToLinear, toLinear } from "./palette.ts";
 import type { PerMode, ResolvedDecor } from "./decor.ts";
+import type { RailAppearance } from "./protocol.ts";
 
 // The contract with ZCode, taken from its source (packages/ui/src/styles.css,
 // packages/ui/src/DesktopWindowFrame.tsx, packages/desktop/src/renderer/index.html):
@@ -93,7 +94,7 @@ const VALUE_FUNCTIONS: Record<CssValueKind, ReadonlySet<string>> = {
  * suite asserts the two agree.
  */
 export function isSafeCssValue(value: string, kind: CssValueKind): boolean {
-  if (/[\u0000-\u001f\u007f;{}<>@`\\]/.test(value)) return false;
+  if (typeof value !== "string" || /[\u0000-\u001f\u007f;{}<>@`\\]/.test(value)) return false;
   if (kind !== "vars" && /["']/.test(value)) return false;
   const functions = VALUE_FUNCTIONS[kind];
   for (const call of value.matchAll(/([A-Za-z][\w-]*)?\(/g)) {
@@ -106,7 +107,7 @@ export function tokenProperty(key: string): string {
   return key.startsWith("--") ? key : `--color-${key}`;
 }
 
-function cssUrl(file: string): string {
+function fileUrl(file: string): string {
   let url = pathToFileURL(file).href;
   try {
     // Cache-bust so replacing the file on disk shows up on hot reload.
@@ -114,7 +115,11 @@ function cssUrl(file: string): string {
   } catch {
     // Missing file: keep the URL; the renderer just shows no image.
   }
-  return `url("${url.replace(/"/g, "%22")}")`;
+  return url;
+}
+
+function cssUrl(file: string): string {
+  return `url("${fileUrl(file).replace(/"/g, "%22")}")`;
 }
 
 const MIME: Record<string, string> = {
@@ -290,6 +295,7 @@ function unlessReducedMotion(rule: string): string {
 export interface CssResult {
   css: string;
   warnings: string[];
+  rail?: RailAppearance;
 }
 
 /** Wallpaper layers under `root` (`html` for both modes, or one mode's selector); `mode` null = both. */
@@ -516,19 +522,19 @@ function decorRules(decor: ResolvedDecor): string[] {
       "content: \" \"", "display: block", "position: relative", "width: min(60%, 440px)", "aspect-ratio: 1024 / 458",
       "margin: 0 auto 2px", "pointer-events: none", "user-select: none", `background: ${cssUrl(file)} center / contain no-repeat`,
     ]));
-    if (decor.mark.darkOpacity < 1) {
+    // Leave the original logo alone in any mode without a replacement.
+    rules.push(perMode(decor.mark.image, `#root ${ZCODE_LOGO}`, () => ["display: none !important"]));
+    if (decor.mark.image.dark && decor.mark.darkOpacity < 1) {
       rules.push(block(`html:root.dark #root ${GREETING}::before`, [`opacity: ${decor.mark.darkOpacity}`]));
       rules.push(`@media (prefers-contrast: more) {\n${block(`#root ${GREETING}::before`, ["opacity: 1 !important"])}\n}`);
     }
   }
   if (decor.buttons?.texture && paints(decor.buttons.texture)) {
-    rules.push(
-      perMode(decor.buttons.texture, `#root ${PRIMARY}`, (file) => [
-        "background-repeat: no-repeat", "background-position: right -1px center", "background-origin: border-box",
-        "background-size: auto calc(100% + 2px)", `background-image: ${cssUrl(file)}`,
-      ]),
-      block(`#root ${PRIMARY}:disabled`, ["background-image: none"]),
-    );
+    const texture = perMode(decor.buttons.texture, `#root ${PRIMARY}:not(:disabled)`, (file) => [
+      "background-repeat: no-repeat", "background-position: right -1px center", "background-origin: border-box",
+      "background-size: auto calc(100% + 2px)", `background-image: ${cssUrl(file)}`,
+    ]);
+    rules.push(`@media (not (prefers-reduced-transparency: reduce)) and (not (prefers-contrast: more)) {\n${texture}\n}`);
   }
   if (decor.buttons?.motion) {
     rules.push(
@@ -555,8 +561,6 @@ function decorRules(decor: ResolvedDecor): string[] {
       `@media (prefers-reduced-motion: reduce) {\n${block(`#root ${ASK_CARD} ${PRIMARY}::after, #root ${ROW}::before, #root ${ROW}::after`, ["content: none !important"])}\n}`,
     );
   }
-  // With a mark of its own, the new-task page has no room for ZCode's logo behind it.
-  if (decor.mark) rules.push(block(`#root ${ZCODE_LOGO}`, ["display: none !important"]));
   if (decor.cardLine) {
     rules.push(
       block(`#root ${FILES_CARD}`, ["position: relative"]),
@@ -586,7 +590,7 @@ function decorRules(decor: ResolvedDecor): string[] {
 }
 
 export function buildCss(look: ResolvedLook): CssResult {
-  const warnings: string[] = [];
+  const warnings = [...look.colorWarnings];
   const rules: string[] = [];
   const safe = (label: string, value: string, kind: CssValueKind): boolean => {
     if (isSafeCssValue(value, kind)) return true;
@@ -688,15 +692,21 @@ export function buildCss(look: ResolvedLook): CssResult {
   rules.push(...decorRules(look.decor));
 
   const startup = look.startup;
-  if (startup.background && safe("startup.background", startup.background, "image")) {
-    rules.push(block("body #loading", [`background: ${startup.background}`]));
-  }
+  const background = startup.background && safe("startup.background", startup.background, "image") ? startup.background : null;
+  if (background) rules.push(block("body #loading", [`background: ${background}`]));
+  // Reject network paths before statSync, including UNC paths on Windows.
+  let logo: string | null = null;
   if (startup.logo) {
+    if (typeof startup.logo === "string" && !/^[\\/]{2}/.test(startup.logo)) {
+      logo = fileUrl(startup.logo);
+    } else warnings.push("ignored unsafe value for startup.logo");
+  }
+  if (logo) {
     rules.push(
       block("#loading .startup-logo-shell", [
         `width: ${startup.logoSize}px`,
         `height: ${startup.logoSize}px`,
-        `background: ${cssUrl(startup.logo)} center / contain no-repeat`,
+        `background: url("${logo}") center / contain no-repeat`,
         "box-shadow: none",
         "border-radius: 0",
       ]),
@@ -707,6 +717,7 @@ export function buildCss(look: ResolvedLook): CssResult {
   }
   // Every startup animation must end, and not before ZCode listens: until its animationend comes,
   // ZCode keeps the startup screen up.
+  let rail: RailAppearance | undefined;
   if (startup.animation === "fade") {
     rules.push(
       "@keyframes zc-startup-fade { from { opacity: 0 } to { opacity: 1 } }",
@@ -720,20 +731,16 @@ export function buildCss(look: ResolvedLook): CssResult {
       block("#loading .startup-logo-shell", ["transform: none", "opacity: 1", "animation-name: zc-startup-none"]),
     );
     if (startup.animation === "rail") {
-      // The rail itself is a plate the session preload draws over the startup screen (it cannot be
-      // made from #loading, which ZCode takes down after about a second). The sheet only says that
-      // it is wanted and what it should look like; the mode is not known yet, so the rail takes the
-      // dark mode's primary color.
-      const signal = look.colors.dark.primary ?? look.colors.dark["--color-primary"] ?? look.accent.dark ?? look.accent.light ?? "#fff500";
-      rules.push(block("html:root", [
-        "--zc-rail-fill: 1",
-        `--zc-rail-accent: ${signal}`,
-        `--zc-rail-background: ${startup.background && isSafeCssValue(startup.background, "image") ? startup.background : "#101110"}`,
-        `--zc-rail-logo: ${startup.logo ? cssUrl(startup.logo) : "none"}`,
-      ]));
+      // Pass the validated appearance directly to the preload. Theme vars can override any
+      // property on the root, so computed CSS must never supply an image URL or request playback.
+      const accent = [look.colors.dark.primary, look.colors.dark["--color-primary"], look.accent.dark, look.accent.light]
+        .find((value) => value && isSafeCssValue(value, "color") && value.trim());
+      // The original startup screen also accepts older local formats such as ICO and BMP.
+      const railLogo = logo && startup.logo && MIME[extname(startup.logo).toLowerCase()] ? logo : null;
+      rail = { accent: accent ?? "#fff500", background: background ?? "#101110", logo: railLogo };
     }
   }
 
   const css = rules.filter(Boolean).join("\n\n");
-  return { css: css ? `/* ZCode Canvas */\n${css}\n` : "", warnings: [...warnings, ...look.decor.warnings] };
+  return { css: css ? `/* ZCode Canvas */\n${css}\n` : "", warnings: [...warnings, ...look.decor.warnings], rail };
 }

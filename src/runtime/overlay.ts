@@ -6,7 +6,7 @@ import { GLASS_REGIONS, type GlassRegion } from "../shared/glass.ts";
 import type { WallpaperFit } from "../shared/look.ts";
 import { extractColors, generatePalette, PALETTE_VARIANTS, type PaletteVariant } from "../shared/palette.ts";
 import { PET_SCALE, resolvePet } from "../shared/pet.ts";
-import { decorIsEmpty } from "../shared/decor.ts";
+import { decorIsEmpty, type ResolvedDecor } from "../shared/decor.ts";
 
 export interface OverlayApi {
   get(): Promise<PanelData>;
@@ -47,6 +47,38 @@ function pickerColor(value: unknown): string | null {
   const values = channels.map(Number);
   if (values.some((channel) => channel < 0 || channel > 255)) return null;
   return `#${values.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("")}`;
+}
+
+type DecorControls = Record<string,
+  Pick<HTMLButtonElement, "dataset" | "setAttribute" | "disabled">[] | Pick<HTMLSelectElement, "value" | "disabled">>;
+
+/** Two choices always use buttons, even when the values are style or emblem names. */
+export function syncDecorControls(controls: DecorControls, decor: ResolvedDecor, off: boolean): void {
+  const sync = (name: string, value: string, unusable = false) => {
+    const control = controls[name];
+    if (!control) return;
+    const disabled = off || unusable;
+    if (Array.isArray(control)) {
+      for (const button of control) {
+        button.setAttribute("aria-pressed", String(button.dataset.value === value));
+        button.disabled = disabled;
+      }
+    } else {
+      control.value = value;
+      control.disabled = disabled;
+    }
+  };
+  const toggle = (name: string, on: boolean, unusable = false) => sync(name, on ? "on" : "off", unusable);
+  sync("texture", decor.texture?.level ?? "off");
+  toggle("textureSidebar", !!decor.texture?.sidebar, !decor.texture);
+  toggle("watermark", !!decor.watermark?.enabled);
+  sync("watermarkStyle", decor.watermark?.style ?? "", !decor.watermark?.enabled);
+  sync("watermarkEmblem", decor.watermark?.emblemName ?? "", !decor.watermark?.enabled);
+  toggle("buttonTexture", !!decor.buttons?.texture);
+  toggle("buttonMotion", !!decor.buttons?.motion);
+  toggle("cardLine", !!decor.cardLine);
+  toggle("corners", !!decor.corners);
+  toggle("mark", !!decor.mark);
 }
 
 /** Isolated, owned DOM only. No global bridge, host selectors, polling, or notification observer. */
@@ -665,7 +697,7 @@ export function mountOverlay(api: OverlayApi): { open(): void; refresh(): void }
     position();
   }
   /** The decor controls of the active theme, by name: the buttons of a switch or the dropdown. */
-  let decorControls: Record<string, HTMLButtonElement[] | HTMLSelectElement> = {};
+  let decorControls: DecorControls = {};
 
   /**
    * The decor controls exist only for what the active theme defines. Rows are built once per theme
@@ -712,7 +744,7 @@ export function mountOverlay(api: OverlayApi): { open(): void; refresh(): void }
           (next: PanelData) => (next.effective.decor.texture ? `工业底纹：${TEXTURE_LABELS[next.effective.decor.texture.level]}` : "工业底纹已关闭"));
         toggle("textureSidebar", "侧栏底纹", (on) => ({ textureSidebar: on }));
       }
-      if (defaults.watermark?.enabled || defaults.watermark?.wordmark || defaults.watermark?.emblem) {
+      if (defaults.watermark?.wordmark || defaults.watermark?.emblem) {
         toggle("watermark", "字标水印", (on) => ({ watermark: on }), (next: PanelData) => (next.effective.decor.watermark?.enabled ? "字标水印已显示" : "字标水印已隐藏"));
         row("watermarkStyle", "字标样式", [["solid", "实心"], ["hatch", "斜纹"]], (value) => api.apply({ watermarkStyle: value }));
         if (defaults.watermark?.emblems.length) row("watermarkEmblem", "徽标", defaults.watermark.emblems.map((name) => [name, name] as const), (value) => api.apply({ watermarkEmblem: value }));
@@ -723,40 +755,16 @@ export function mountOverlay(api: OverlayApi): { open(): void; refresh(): void }
       if (defaults.corners) toggle("corners", "小倒角", (on) => ({ corners: on }), (next: PanelData) => (next.effective.decor.corners ? "输入框改用小倒角" : "输入框恢复 ZCode 的圆角"));
       if (defaults.mark) toggle("mark", "新任务页品牌标", (on) => ({ mark: on }), (next: PanelData) => (next.effective.decor.mark ? "新任务页品牌标已显示" : "新任务页品牌标已隐藏"));
     }
-    const controls = decorControls;
-    const setSwitch = (name: string, on: boolean) => {
-      for (const button of (controls[name] as HTMLButtonElement[] | undefined) ?? []) {
-        button.setAttribute("aria-pressed", String((button.dataset.value === "on") === on));
-        button.disabled = off;
-      }
-    };
-    const setSelect = (name: string, value: string, unusable = false) => {
-      const select = controls[name] as HTMLSelectElement | undefined;
-      if (!select) return;
-      select.value = value; select.disabled = off || unusable;
-    };
-    if (effective.texture) {
-      setSelect("texture", effective.texture.level);
-      setSwitch("textureSidebar", effective.texture.sidebar);
-    }
-    if (effective.watermark) {
-      setSwitch("watermark", effective.watermark.enabled);
-      setSelect("watermarkStyle", effective.watermark.style, !effective.watermark.enabled);
-      setSelect("watermarkEmblem", effective.watermark.emblemName ?? "", !effective.watermark.enabled);
-    }
-    setSwitch("buttonTexture", !!effective.buttons?.texture);
-    setSwitch("buttonMotion", !!effective.buttons?.motion);
-    setSwitch("cardLine", !!effective.cardLine);
-    setSwitch("corners", !!effective.corners);
-    setSwitch("mark", !!effective.mark);
+    syncDecorControls(decorControls, effective, off);
     $("decor-details").hidden = decorIsEmpty(defaults) && decorIsEmpty(effective);
     $("decor-custom").hidden = !data.config.decor;
     // The dark tiers the theme offers, and the startup screen.
     const tiers = data.effective.darkTiers;
     const tierSelect = $<HTMLSelectElement>("dark-tier");
-    if ((tierSelect.dataset.signature ?? "") !== tiers.join("\n")) {
-      tierSelect.dataset.signature = tiers.join("\n");
-      tierSelect.replaceChildren(...tiers.map((name) => { const option = document.createElement("option"); option.value = name; option.textContent = name; return option; }));
+    const options = data.defaults.darkTier == null && tiers.length ? ["", ...tiers] : tiers;
+    if ((tierSelect.dataset.signature ?? "") !== options.join("\n")) {
+      tierSelect.dataset.signature = options.join("\n");
+      tierSelect.replaceChildren(...options.map((name) => { const option = document.createElement("option"); option.value = name; option.textContent = name || "主题默认"; return option; }));
     }
     $("tier-row").hidden = tiers.length === 0;
     tierSelect.value = data.effective.darkTier ?? "";
@@ -875,7 +883,7 @@ export function mountOverlay(api: OverlayApi): { open(): void; refresh(): void }
   }
   listen($("theme-details"), "toggle", position);
   listen($("decor-details"), "toggle", position);
-  listen($("dark-tier"), "change", () => mutate(() => api.apply({ darkTier: $<HTMLSelectElement>("dark-tier").value }), (next) => `暗色档位：${next.effective.darkTier ?? "主题默认"}`));
+  listen($("dark-tier"), "change", () => mutate(() => api.apply({ darkTier: $<HTMLSelectElement>("dark-tier").value || null }), (next) => `暗色档位：${next.effective.darkTier ?? "主题默认"}`));
   listen($("startup-animation"), "change", () => mutate(() => api.apply({ startupAnimation: $<HTMLSelectElement>("startup-animation").value }), "启动画面已更新 · 下次启动 ZCode 时生效"));
   listen($("region-details"), "toggle", position);
   listen($("wallpaper-details"), "toggle", position);

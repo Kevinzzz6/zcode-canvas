@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GLASS_REGIONS, regionAlphas, type GlassRegion, type GlassRegionSpec, type ResolvedRegion } from "./glass.ts";
 import { filteredBackdrop, generatePalette, isPaletteColor, PALETTE_VARIANTS, type PaletteBackdrop, type PaletteReadability, type PaletteSpec, type PaletteVariant } from "./palette.ts";
 import type { PetSpec } from "./pet.ts";
 import { isSafeCssValue, COLOR_TOKEN } from "./css.ts";
-import { asDecor, mergeDecor, resolveDecor, withResolvedDecorFiles, type DecorSpec, type ResolvedDecor } from "./decor.ts";
+import { asDecor, IMAGE_EXTENSIONS, mapDecorFiles, mergeDecor, resolveDecor, type DecorSpec, type ResolvedDecor } from "./decor.ts";
 
 export type Mode = "dark" | "light";
 export type Material = "acrylic" | "mica" | "tabbed" | "none";
@@ -168,6 +168,7 @@ export interface ResolvedStartup {
 
 export interface ResolvedLook {
   colors: Record<Mode, Record<string, string>>;
+  colorWarnings: string[];
   accent: ModeMap<string>;
   radius: number | null;
   vars: Record<Mode, Record<string, string>>;
@@ -274,6 +275,28 @@ function resolveFile(base: string, value: string | null | undefined): string | n
   return isAbsolute(value) ? value : resolve(base, value);
 }
 
+/** Decor files are relative to the layer that names them. An empty path marks a broken reference
+ *  until the layers have merged: a personal override can still replace or remove it, otherwise
+ *  rendering ignores it with a warning and saving refuses to copy it. */
+function decorFileResolver(base: string): (file: string) => string {
+  let root: string | undefined;
+  return (file) => {
+    // Same grammar as fileValue. Reject Windows drive, UNC and stream paths on every platform.
+    if (file.startsWith("/") || /[:;{}<>@`\\\u0000-\u001f\u007f]/.test(file) || file.split("/").includes("..") ||
+        !IMAGE_EXTENSIONS.includes(extname(file).toLowerCase())) return "";
+    try {
+      root ??= realpathSync.native(base);
+      const real = realpathSync.native(resolve(root, file));
+      const inside = relative(root, real);
+      if (!inside || inside === ".." || inside.startsWith(".." + sep) || isAbsolute(inside)) return "";
+      if (!IMAGE_EXTENSIONS.includes(extname(real).toLowerCase()) || !statSync(real).isFile()) return "";
+      return real;
+    } catch {
+      return "";
+    }
+  };
+}
+
 function withResolvedFiles(spec: LookSpec, base: string): LookSpec {
   const out: LookSpec = { ...spec };
   if (spec.wallpaper) {
@@ -291,7 +314,7 @@ function withResolvedFiles(spec: LookSpec, base: string): LookSpec {
     // replace the theme's logo with undefined.
     if (typeof spec.startup.logo === "string") out.startup.logo = resolveFile(base, spec.startup.logo);
   }
-  if (spec.decor) out.decor = withResolvedDecorFiles(spec.decor, (file) => resolveFile(base, file) ?? file);
+  if (spec.decor) out.decor = mapDecorFiles(spec.decor, decorFileResolver(base));
   return out;
 }
 
@@ -396,7 +419,18 @@ export interface MergedLook {
   palette: { spec: PaletteSpec; layer: number } | null;
 }
 
-export function mergeLayers(layers: LookSpec[]): MergedLook {
+/** Validate before merging aliases so a rejected override never displaces a usable token. */
+function checkedColors(tokens: Record<string, string>, label: string, warnings: string[]) {
+  const valid: Record<string, string> = {};
+  for (const [key, value] of Object.entries(tokens)) {
+    if (!COLOR_TOKEN.test(key)) warnings.push(`ignored ${label}.${JSON.stringify(key)}: not a color token, move it to vars`);
+    else if (!isSafeCssValue(value, "color")) warnings.push(`ignored unsafe value for ${label}.${key}`);
+    else valid[key] = value;
+  }
+  return valid;
+}
+
+export function mergeLayers(layers: LookSpec[], warnings: string[] = []): MergedLook {
   const vars: Record<Mode, Record<string, string>> = { dark: {}, light: {} };
   const wallpaper: Record<Mode, WallpaperSpec | null> = { dark: null, light: null };
   let accent: ModeMap<string> = {};
@@ -439,6 +473,15 @@ export function mergeLayers(layers: LookSpec[]): MergedLook {
     if (layer.darkTier === null) darkTier = null;
     else if (typeof layer.darkTier === "string" && layer.darkTier) darkTier = layer.darkTier;
   });
+  // Saving carries all tiers, even the ones not selected.
+  for (const [name, tokens] of Object.entries(darkTiers)) {
+    const label = `darkTiers.${JSON.stringify(name)}`;
+    if (tokens && typeof tokens === "object" && !Array.isArray(tokens)) darkTiers[name] = checkedColors(tokens, label, warnings);
+    else {
+      warnings.push(`ignored invalid ${label}`);
+      delete darkTiers[name];
+    }
+  }
   return { accent, radius, vars, wallpaper, glass, startup, decor, darkTiers, darkTier, palette };
 }
 
@@ -448,7 +491,8 @@ export function mergeLayers(layers: LookSpec[]): MergedLook {
  */
 export function resolveLook(config: CanvasConfig, theme: ThemeEntry | null, home: string): ResolvedLook {
   const layers = lookLayers(config, theme, home);
-  const { accent, radius, vars, wallpaper, glass, startup, decor, darkTiers, darkTier, palette } = mergeLayers(layers);
+  const colorWarnings: string[] = [];
+  const { accent, radius, vars, wallpaper, glass, startup, decor, darkTiers, darkTier, palette } = mergeLayers(layers, colorWarnings);
   const colors: Record<Mode, Record<string, string>> = { dark: {}, light: {} };
 
   const resolvedGlass = resolveGlass(glass);
@@ -473,37 +517,46 @@ export function resolveLook(config: CanvasConfig, theme: ThemeEntry | null, home
     }
     generated = generatePalette(active.spec, backdrops);
   }
+  // Treat primary and --color-primary as the same token even across layers. Otherwise an
+  // earlier spelling can win just because it is later in the object's insertion order.
+  const paint = (mode: Mode, tokens: Record<string, string>) => {
+    for (const [key, value] of Object.entries(tokens)) {
+      const alias = key.startsWith("--color-") ? key.slice("--color-".length) : `--color-${key}`;
+      delete colors[mode][alias];
+      colors[mode][key] = value;
+    }
+  };
+  // A tier nobody offers falls back to the theme's own dark colors.
+  const tier = darkTier && Object.hasOwn(darkTiers, darkTier) ? darkTiers[darkTier] : undefined;
   layers.forEach((layer, index) => {
-    if (generated && active && index === active.layer) for (const mode of MODES) Object.assign(colors[mode], generated.colors[mode]);
-    for (const mode of MODES) Object.assign(colors[mode], layer.colors?.[mode]);
+    // A tier refines the theme's dark colors just before the personal layer is applied.
+    if (index === layers.length - 1 && tier) paint("dark", tier);
+    if (generated && active && index === active.layer) for (const mode of MODES) paint(mode, generated.colors[mode]);
+    for (const mode of MODES) {
+      const tokens = layer.colors?.[mode];
+      if (tokens) paint(mode, checkedColors(tokens, `colors.${mode}`, colorWarnings));
+    }
   });
 
   // A personal accent overrides the theme's primary colors, including themes which spell out
   // those tokens explicitly. Explicit *user* color tokens remain more specific than the accent.
   const personalAccent = perMode(config.accent, isString);
   for (const mode of MODES) {
-    if (!personalAccent[mode]) continue;
+    const value = personalAccent[mode];
+    if (!value || !isSafeCssValue(value, "color")) continue;
     const own = config.colors?.[mode] ?? {};
     for (const token of ["primary", "brand", "ring", "primary-foreground"]) {
       for (const key of [token, `--color-${token}`]) {
-        if (!(key in own)) delete colors[mode][key];
+        if (!Object.hasOwn(own, key) || !isSafeCssValue(own[key]!, "color")) delete colors[mode][key];
       }
     }
   }
 
-  // The dark tier in use repaints the dark tokens it names, over everything else.
-  const tier = darkTier === null ? undefined : darkTiers[darkTier];
-  if (tier && typeof tier === "object") {
-    for (const [key, value] of Object.entries(tier)) {
-      if (COLOR_TOKEN.test(key) && typeof value === "string" && isSafeCssValue(value, "color")) colors.dark[key] = value;
-    }
-  }
-  // A tier nobody offers falls back to the theme's own dark colors, silently: it is a name.
-  const tierNames = Object.keys(darkTiers).filter((name) => !!darkTiers[name] && typeof darkTiers[name] === "object");
   const decorResolved = resolveDecor(decor, (value) => isSafeCssValue(value, "color"));
 
   return {
     colors,
+    colorWarnings,
     accent,
     radius,
     vars,
@@ -516,7 +569,7 @@ export function resolveLook(config: CanvasConfig, theme: ThemeEntry | null, home
       animation: oneOf(startup.animation, STARTUP_ANIMATIONS, "pop"),
     },
     decor: decorResolved,
-    darkTiers: tierNames,
+    darkTiers: Object.keys(darkTiers),
     darkTier: tier ? darkTier! : null,
     palette: generated && active
       ? {

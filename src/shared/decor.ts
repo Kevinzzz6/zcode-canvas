@@ -182,7 +182,12 @@ export function mergeDecor(below: DecorSpec | null | undefined, layer: DecorSpec
         continue;
       }
       if (key === "watermark" && field === "emblems") {
-        if (isObject(field_value)) section.emblems = { ...(isObject(section.emblems) ? section.emblems : {}), ...field_value };
+        if (isObject(field_value)) {
+          const inherited = isObject(section.emblems) ? section.emblems : {};
+          const overrides = Object.entries(field_value).map(([name, ref]) =>
+            [name, isObject(ref) ? refValue(inherited[name], ref) : ref]);
+          section.emblems = { ...inherited, ...Object.fromEntries(overrides) };
+        }
         continue;
       }
       if (key === "watermark" && field === "emblem") {
@@ -197,12 +202,12 @@ export function mergeDecor(below: DecorSpec | null | undefined, layer: DecorSpec
   return own as DecorSpec;
 }
 
-/** True when the decor would paint or change anything, i.e. is worth controls in the panel. */
+/** An available decoration can have a control even when the theme ships it switched off. */
 export function decorIsEmpty(decor: ResolvedDecor): boolean {
   const any = (ref: PerMode<string | null> | null | undefined) => !!ref && (ref.dark !== null || ref.light !== null);
   const { texture, watermark, mark, buttons, selection, caret, cardLine, corners } = decor;
   if (texture && (any(texture.grid) || texture.hatch || any(texture.wave) || any(texture.band) || any(texture.glow))) return false;
-  if (watermark?.enabled && (any(watermark.wordmark) || any(watermark.emblem))) return false;
+  if (any(watermark?.wordmark) || any(watermark?.emblem)) return false;
   if (mark && any(mark.image)) return false;
   if (buttons && (any(buttons.texture) || buttons.motion)) return false;
   if (selection && (any(selection.background) || any(selection.foreground))) return false;
@@ -232,6 +237,10 @@ export function resolveDecor(spec: DecorSpec | null | undefined, safe: (value: s
   /** One file per mode; an unusable one becomes null. */
   const image = (label: string, file: string | null): string | null => {
     if (file === null) return null;
+    if (!file) {
+      warn(label, "missing or unsafe image path, ignored");
+      return null;
+    }
     if (!IMAGE_EXTENSIONS.includes(extension(file))) {
       warn(label, "not an image file, ignored");
       return null;
@@ -322,13 +331,15 @@ export function resolveDecor(spec: DecorSpec | null | undefined, safe: (value: s
 
   if (isObject(texture)) {
     // glow: absent or true = the brand color, false = none, else a color of the theme's.
-    const glow = texture.glow === false ? null : texture.glow === undefined || texture.glow === null || texture.glow === true ? GLOW_COLOR : texture.glow;
+    const glow = texture.glow;
     resolved.texture = {
       level: choice("texture.level", texture.level, TEXTURE_LEVELS, "full"),
       grid: both("texture.grid", refValue(undefined, texture.grid), image),
       wave: both("texture.wave", refValue(undefined, texture.wave), image),
       band: both("texture.band", refValue(undefined, texture.band), image),
-      glow: both("texture.glow", refValue(undefined, glow), color),
+      glow: glow === false ? null
+        : glow == null || glow === true ? { dark: GLOW_COLOR, light: GLOW_COLOR }
+        : both("texture.glow", refValue(undefined, glow), color),
       hatch: flag("texture.hatch", texture.hatch, true),
       sidebar: flag("texture.sidebar", texture.sidebar, false),
     };
@@ -337,7 +348,13 @@ export function resolveDecor(spec: DecorSpec | null | undefined, safe: (value: s
   if (isObject(watermark)) {
     // An emblem is offered under a name the panel shows as-is, so names are short plain text.
     const offered: Record<string, unknown> = isObject(watermark.emblems) ? watermark.emblems : {};
-    const names = Object.keys(offered).filter((name) => isEmblemName(name) && (typeof offered[name] === "string" || isObject(offered[name])));
+    const emblems = new Map<string, PerMode<string | null>>();
+    for (const [name, ref] of Object.entries(offered)) {
+      if (!isEmblemName(name)) continue;
+      const files = both(`watermark.emblems.${name}`, refValue(undefined, ref), image);
+      if (files) emblems.set(name, files);
+    }
+    const names = [...emblems.keys()];
     const wanted = typeof watermark.emblem === "string" ? watermark.emblem : undefined;
     const chosen = wanted !== undefined && names.includes(wanted) ? wanted : names[0];
     if (wanted !== undefined && chosen !== wanted)
@@ -345,7 +362,7 @@ export function resolveDecor(spec: DecorSpec | null | undefined, safe: (value: s
     resolved.watermark = {
       enabled: flag("watermark.enabled", watermark.enabled, true),
       wordmark: both("watermark.wordmark", refValue(undefined, watermark.wordmark), image),
-      emblem: chosen === undefined ? null : both(`watermark.emblems.${chosen}`, refValue(undefined, offered[chosen]), image),
+      emblem: chosen === undefined ? null : emblems.get(chosen)!,
       emblemName: chosen ?? null,
       emblems: names,
       style: choice("watermark.style", watermark.style, WATERMARK_STYLES, "solid"),
@@ -381,21 +398,26 @@ export function resolveDecor(spec: DecorSpec | null | undefined, safe: (value: s
 }
 
 /** The fields that hold image files, by section; they resolve against the theme folder. */
-export const DECOR_IMAGE_FIELDS: Record<string, readonly string[]> = {
+const DECOR_IMAGE_FIELDS: Record<string, readonly string[]> = {
   texture: ["grid", "wave", "band"],
   watermark: ["wordmark"],
   mark: ["image"],
   buttons: ["texture"],
 };
 
-/** Makes every image of the decor absolute against the theme or config folder, like wallpaper.image. */
-export function withResolvedDecorFiles(decor: DecorSpec | null | undefined, resolve: (file: string) => string): DecorSpec | null | undefined {
+/** Resolution and saving must visit the very same files, including emblems not currently selected.
+ *  Only the two supported modes are file references, never arbitrary object properties. */
+export function mapDecorFiles(decor: DecorSpec, map: (file: string, stem: string) => string): DecorSpec {
   if (!isObject(decor)) return decor;
-  const ref = (value: unknown): unknown => {
-    if (typeof value === "string") return value ? resolve(value) : value;
+  const ref = (value: unknown, stem: string): unknown => {
+    if (typeof value === "string") return map(value, stem);
     if (!isObject(value)) return value;
     const out: Record<string, unknown> = {};
-    for (const mode of MODES) out[mode] = typeof value[mode] === "string" && value[mode] ? resolve(value[mode] as string) : value[mode];
+    for (const mode of MODES) {
+      const file = value[mode];
+      if (typeof file === "string") out[mode] = map(file, stem);
+      else if (file === null) out[mode] = null;
+    }
     return out;
   };
   const copy: Record<string, unknown> = { ...decor };
@@ -403,11 +425,9 @@ export function withResolvedDecorFiles(decor: DecorSpec | null | undefined, reso
     const section = decor[key as keyof DecorSpec];
     if (!isObject(section)) continue;
     const next: Record<string, unknown> = { ...section };
-    for (const field of fields) if (field in next) next[field] = ref(next[field]);
+    for (const field of fields) if (field in next) next[field] = ref(next[field], `${key}-${field}`);
     if (key === "watermark" && isObject(section.emblems)) {
-      const emblems: Record<string, unknown> = {};
-      for (const [name, value] of Object.entries(section.emblems)) emblems[name] = ref(value);
-      next.emblems = emblems;
+      next.emblems = Object.fromEntries(Object.entries(section.emblems).map(([name, value]) => [name, ref(value, "emblem")]));
     }
     copy[key] = next;
   }

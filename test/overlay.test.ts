@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { syncDecorControls } from "../src/runtime/overlay.ts";
+import { resolveDecor } from "../src/shared/decor.ts";
 import { createPreviewController } from "../src/runtime/preview-controller.ts";
 import { createRegionHighlight, diagnose, displayNumber, formatKnob, fromSlider, HIGHLIGHT_LINGER, inputKey, knobs, parseKnobInput, petPlacementNote, positionSlack, positionValue, regionOf, SLIDER_SPAN, stepKnob, toSlider, trackFraction, type DiagnosisInput, type Knob } from "../src/runtime/overlay-preview.ts";
 import type { GlassRegion } from "../src/shared/glass.ts";
@@ -19,6 +21,48 @@ test("only the main file renderer page gets the injected UI", () => {
   assert.equal(isMainWindowUrl("file:///C:/ZCode/out/renderer/other.html"), false);
   assert.equal(isMainWindowUrl("file:///C:/ZCode/out/renderer/index.html/child"), false);
   assert.equal(isMainWindowUrl("not a URL"), false);
+});
+
+test("decor buttons and dropdowns follow the active values and parent switches", () => {
+  const buttons = (...values: string[]) => values.map((value) => ({
+    dataset: { value }, disabled: false, pressed: "",
+    setAttribute(name: string, state: string) {
+      assert.equal(name, "aria-pressed");
+      this.pressed = state;
+    },
+  }));
+  const controls = {
+    watermark: buttons("off", "on"),
+    watermarkStyle: buttons("solid", "hatch"),
+    watermarkEmblem: buttons("英文", "中文"),
+    texture: { value: "full", disabled: false },
+    textureSidebar: buttons("off", "on"),
+  };
+  const state = (group: ReturnType<typeof buttons>) => group.map(({ pressed, disabled }) => [pressed, disabled]);
+  const decor = resolveDecor({
+    watermark: { style: "hatch", emblems: { 英文: "en.png", 中文: "zh.png" }, emblem: "中文" },
+  }, () => true);
+  syncDecorControls(controls, decor, false);
+  assert.deepEqual(state(controls.watermarkStyle), [["false", false], ["true", false]]);
+  assert.deepEqual(state(controls.watermarkEmblem), [["false", false], ["true", false]]);
+  assert.deepEqual(controls.texture, { value: "off", disabled: false });
+  assert.deepEqual(state(controls.textureSidebar), [["true", true], ["false", true]]);
+
+  assert.ok(decor.watermark);
+  decor.watermark.enabled = false;
+  decor.watermark.style = "solid";
+  decor.watermark.emblemName = "英文";
+  syncDecorControls(controls, decor, false);
+  assert.deepEqual(state(controls.watermark), [["true", false], ["false", false]]);
+  assert.deepEqual(state(controls.watermarkStyle), [["true", true], ["false", true]]);
+  assert.deepEqual(state(controls.watermarkEmblem), [["true", true], ["false", true]]);
+
+  const dropdown = { value: "", disabled: false };
+  decor.watermark.enabled = true;
+  syncDecorControls({ ...controls, watermarkEmblem: dropdown }, decor, true);
+  assert.deepEqual(dropdown, { value: "英文", disabled: true });
+  assert.deepEqual(state(controls.watermark), [["false", true], ["true", true]]);
+  assert.deepEqual(state(controls.watermarkStyle), [["true", true], ["false", true]]);
 });
 
 test("the pet's desktop-mode switch works on Windows and macOS and says why elsewhere", () => {

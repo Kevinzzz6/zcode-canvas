@@ -42,7 +42,8 @@
 | 主窗口页面路径 `out/renderer/index.html`，其他窗口带 `windowKind` 参数 | `packages/desktop/src/main` 中创建窗口的代码 | `src/runtime/preload.ts`、`src/runtime/main.ts` 的 `senderIsMainWindow` | 样式不注入，或注入到错误的窗口 |
 | 主渲染页允许 preload 向文档根节点追加自有 Shadow DOM；入口默认位于右侧、底部上方约 220px 的几何假设 | 主渲染页与窗口布局（不查询状态栏、编辑器或通知容器） | `src/runtime/overlay.ts` | 浮层可能无法显示，或入口与宿主内容重叠；可拖动、隐藏、重置，快捷键/托盘仍可唤起 |
 | 装饰挂靠的页面结构（4.2.0 构建产物，未对照源码）：对话区 `section[data-workspace-conversation-frame]`，以及它里面（隔着 ZCode 自己的一层 `div` 包装）的对话视图 `main.relative`；侧栏 `[data-workspace-sidebar-panel]`；新任务页 `[data-testid="chat-empty"]` 与其中的 `[data-v4-draft-greeting]`；会话行 `[data-task-item-key]`；提问 / 批准卡片 `[data-elicitation-dialog-card]`；实心主按钮 `button.bg-brand` | `WorkspaceShellLayout` 一带的构建产物 | `src/shared/css.ts` 的 `FRAME`、`PANE`、`SIDEBAR`、`GREETING`、`ROW`、`ASK_CARD`、`PRIMARY` | 对应的装饰画不出来；水印只靠 `:has([data-testid="chat-empty"])` 在新任务页收起，这个选择器失效时水印会出现在新任务页上。其余装饰和全部配色不受影响 |
-| 装饰里只靠类名和属性认出来的元素（4.2.0 构建产物）：已更改文件卡片是 `.rounded-xl.border.border-border.bg-card.shadow-none:has(> div > button[aria-label])`（没有 testid）；输入框 `[data-composer-layout]`（ZCode 写死 32px 圆角）、用户消息气泡 `[data-v4-user-input-bubble]`（24px）、分享卡片 `.highspeed-share-dialog__card` / `.highspeed-sidebar-share-card`；新任务页 ZCode 自己的标志是 `[data-testid="chat-empty"]` 下带 `aria-hidden` 且含 svg 或 `[data-v4-draft-logo]` 的那个 div | `ConversationFileSummaryPanel`、新任务空状态 `Run` 组件、`styles.css` 的构建产物 | `src/shared/css.ts` 的 `FILES_CARD`、`ROUND_CONTROL`、`ROUND_CARD`、`ZCODE_LOGO` | 彩条画不到卡片上，或画到别的同形卡片上；输入框回到 ZCode 自己的大圆角；新任务页同时出现 ZCode 标志和主题品牌标。其余外观不受影响 | 盖在页面上，不依赖 ZCode 的 `#loading`（它在 React 首次渲染后约 1 秒就被撤下）；样式表只在根节点上写 `--zc-rail-fill` 等自定义属性作为信号 | 无（只用 `document.documentElement` 与 `prefers-reduced-motion`） | `src/runtime/startup-rail.ts`，由 `src/runtime/preload.ts` 调用 | 启动板不出现或提前消失；它不拦截点击、到时间必被撤下，页面加载后不再留下任何东西 |
+| 装饰里只靠类名和属性认出来的元素（4.2.0 构建产物）：已更改文件卡片是 `.rounded-xl.border.border-border.bg-card.shadow-none:has(> div > button[aria-label])`（没有 testid）；输入框 `[data-composer-layout]`（ZCode 写死 32px 圆角）、用户消息气泡 `[data-v4-user-input-bubble]`（24px）、分享卡片 `.highspeed-share-dialog__card` / `.highspeed-sidebar-share-card`；新任务页 ZCode 自己的标志是 `[data-testid="chat-empty"]` 下带 `aria-hidden` 且含 svg 或 `[data-v4-draft-logo]` 的那个 div | `ConversationFileSummaryPanel`、新任务空状态 `Run` 组件、`styles.css` 的构建产物 | `src/shared/css.ts` 的 `FILES_CARD`、`ROUND_CONTROL`、`ROUND_CARD`、`ZCODE_LOGO` | 彩条画不到卡片上，或画到别的同形卡片上；输入框回到 ZCode 自己的大圆角；新任务页同时出现 ZCode 标志和主题品牌标。其余外观不受影响 |
+| 进度条启动板由主进程通过首次握手和当前窗口的显式预览响应传递参数。preload 可能早于 `<html>` 执行，等根节点出现就挂载并停止观察 | 无（只用文档根节点、自有 Shadow DOM 和 `prefers-reduced-motion`） | `src/runtime/startup-rail.ts`，由 `src/runtime/preload.ts` 调用 | 启动板不出现或提前消失；它不拦截点击、到时间必被撤下，页面加载后不再留下任何东西 |
 | `mask-image` 引用的图片：Chromium 不为 `file://` 页面绘制 `url(file://…)` 形式的遮罩，只认 data URL | Chromium 的行为 | `src/shared/css.ts` 的 `cssMaskUrl`（1 MiB 以内的图片内联为 data URL） | 遮罩读不出来时退回文件地址，该遮罩不显示（渐变遮罩、背景图不受影响） |
 | 应用菜单整体重建时调用 `Menu.setApplicationMenu` | `desktopApplicationMenu.ts` 的 `rebuildApplicationMenu` | `src/runtime/main.ts` 的 `wrapApplicationMenu` | 菜单入口消失 |
 | 托盘菜单整体重建时调用 `Tray.setContextMenu` | `desktopTray.ts` 的 `rebuildContextMenu` | `src/runtime/main.ts` 的 `wrapTrayMenu` | Windows 托盘入口消失 |
@@ -73,7 +74,7 @@
 - 通用界面可调透明度、毛玻璃模糊和图片亮度；分区玻璃可分别调侧栏、主区域、卡片、输入框的透明度，以及后三者的模糊；壁纸可调铺放、X/Y 位置（含居中）、模糊、压暗、缩放、饱和度、亮度、对比度和灰度。主题还可覆盖强调色、圆角、材质和智能配色。
 - 控件被其他条件挡住时就近说明原因，不静默失效：只有在任何窗口下都确定无效时才禁用（不透明时的毛玻璃模糊、拉伸且未缩放时的位置、没有壁纸时的图片调节）；依赖窗口尺寸的判断（某方向没有裁切余量）只提示不禁用。图片尺寸由渲染层按主进程给出的 file URL 自行测量，不新增 IPC。
 - 数值可直接输入，渲染层按显示单位解析并限制在范围内，主进程仍按白名单范围二次校验。单项恢复通过 `unset` 删除该项个人覆盖，让主题值重新生效，不写入默认值；位置只恢复被重置的轴。
-- 用户覆盖跨主题切换保留；恢复主题默认删除个人 `glass`（含分区）、`accent`、`radius`、`palette` 覆盖、`decor` 与 `darkTier`，并保留壁纸选择。`config.accent` 覆盖主题强调色生成的 `primary`、`brand`、`ring`、`primary-foreground`，但用户 `config.colors` 中显式 token 优先。在外观中心应用智能配色会删除个人 `accent`，之后再选强调色仍会覆盖配色的主色。
+- 用户覆盖跨主题切换保留；恢复主题默认删除个人 `glass`（含分区）、`accent`、`radius`、`palette`、`decor`、`darkTier` 和 `startup.animation` 覆盖，保留壁纸选择和其他启动画面设置。`config.accent` 覆盖主题强调色生成的 `primary`、`brand`、`ring`、`primary-foreground`，但用户 `config.colors` 中显式 token 优先。在外观中心应用智能配色会删除个人 `accent`，之后再选强调色仍会覆盖配色的主色。
 - 新导入壁纸在个人配置尚无 `dim` 时设为 `0`，CLI 导入行为相同；既有配置不自动迁移。旧版非零遮罩会在常用图片亮度控制旁提示，可清除。外观中心和 `wallpaper import` 都经 `src/shared/wallpaper-store.ts` 写入壁纸库：同一套格式白名单、带内容摘要的平面文件名、拒绝写穿库内指向库外的链接，以及上述 `dim` 规则。
 - 入口位置与隐藏状态使用带命名空间的本地 UI 偏好，不混入外观配置；入口可直接拖动，菜单只提供隐藏/显示与重置位置。关闭浮层不撤销已提交外观。
 - 简单 / 高级模式也是本地 UI 偏好。简单模式只隐藏「主题细节」「分区玻璃」「壁纸细节」三组控件，不改变任何已保存的外观；默认是简单模式。
@@ -85,8 +86,8 @@
 
 ### 装饰的边界
 
-- 装饰是主题格式的白名单字段（`decor`），不是任意 CSS：图片只能引用主题目录里的本地文件，颜色和 `vars` 用同一套语法校验，`schema/theme.schema.json` 与运行时的规则一致（测试保证）。Canvas 不接受主题自带的样式表。
-- 每项装饰只画在它自己的伪元素上（`::before` / `::after`），不改 ZCode 元素自身的背景、尺寸和层叠上下文；关掉一项不留任何规则。系统开启「减少透明度」或「提高对比度」时，底纹、水印和按钮材质整体不画；开启「减少动画」时不画按钮动效，也不播放启动板。
+- 装饰（`decor`）使用白名单字段。`schema/theme.schema.json` 和运行时的字段语法必须一致，并用测试覆盖。主题装饰图片只能引用主题目录里的本地文件，个人装饰图片以 Canvas 配置目录为界。渲染和保存共用路径校验，连未选中的徽标也要检查。颜色按颜色语法校验，不能借 `vars` 指定图片或触发启动板。Canvas 不接受主题自带的样式表。
+- 网格、斜纹和水印画在伪元素上，对应容器用 `isolation: isolate` 把负层级的图案留在背景上方。波纹和柔光使用对话区背景图，按钮材质只改变可用主按钮的背景图。关闭装饰时撤下对应样式。系统开启「减少透明度」或「提高对比度」时，底纹、水印和按钮材质整体不画。开启「减少动画」时不画按钮动效，也不播放启动板。
 - 圆角分两层：跟随 Tailwind 变量的 `rounded-*` 由主题的 `vars` 缩放；ZCode 写死圆角的少数元素（输入框、气泡、分享卡片）由 `decor.corners` 按像素覆盖，不碰 `rounded-full` 的头像、开关和状态点。
 - 水印、底纹与正文叠在一起，所以墨色按模式的固定淡度调（亮色约 5%，暗色约 13%），不跟随主题强调色；文字对比度仍由配色一侧的检查负责，装饰不计入。
 - 外观中心的装饰控件只写与主题不同的值，调回主题的默认就删掉这项个人覆盖；主题没有的装饰不提供开关。个人覆盖跨主题切换保留，“恢复主题默认”和“丢弃”会一并删除 `decor` 和 `darkTier`；“另存为”把用到的图片复制进新主题。

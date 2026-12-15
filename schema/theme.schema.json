@@ -149,7 +149,8 @@
       "type": "string",
       "minLength": 1,
       "description": "An image file, relative to the theme folder: png / jpg / webp / avif / gif / svg.",
-      "pattern": "^[^;{}<>@`\\\\\\u0000-\\u001f\\u007f]*\\.(?:png|jpe?g|webp|avif|gif|svg)$"
+      "not": { "pattern": "^/|(?:^|/)\\.\\./|(?:^|/)\\.[^./]+$" },
+      "pattern": "^[^:;{}<>@`\\\\\\u0000-\\u001f\\u007f]*\\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$"
     },
     "fileRef": {
       "description": "A file, or one per mode; null under a mode paints nothing there.",
