@@ -8,16 +8,21 @@ import { isMainWindowUrl } from "../shared/window.ts";
 import { mountOverlay } from "./overlay.ts";
 import { mountPet, type PetView } from "./pet.ts";
 import { createPreviewController } from "./preview-controller.ts";
+import { mountStartupRail } from "./startup-rail.ts";
 
 const isMainWindow = window === window.top && isMainWindowUrl(location.href);
 
 if (isMainWindow) {
   const log = (message: string) => { try { ipcRenderer.send(CHANNEL_PANEL_LOG, message); } catch { /* Old runtimes may lack this channel. */ } };
   let key: string | null = null;
+  // The rail startup screen is drawn from what the sheet declares (see startup-rail.ts), so it is
+  // told about every sheet, the first one included.
+  const rail = mountStartupRail(log);
   const apply = (css: string) => {
     const nextKey = css ? webFrame.insertCSS(css) : null;
     if (key) webFrame.removeInsertedCSS(key);
     key = nextKey;
+    rail.sync();
   };
   const preview = createPreviewController((input) => ipcRenderer.invoke(CHANNEL_PANEL_PREVIEW, input), apply);
   // Its own sheet: never part of the preview or committed CSS, never saved or sent to other windows.
